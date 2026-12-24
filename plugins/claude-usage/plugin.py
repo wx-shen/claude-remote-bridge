@@ -12,23 +12,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from runtime import settings
+from runtime import activity, settings
 
 WINDOWS = ("five_hour", "seven_day")
 CACHE = Path.home() / ".cache/claude-gcp-bridge"
-
-# Filter the local Claude Code cache inside Cage. No credentials or account IDs cross SSH.
-READ_CACHE = """import json, pathlib
-cfg=json.loads((pathlib.Path.home()/'.claude.json').read_text())
-u=cfg.get('cachedUsageUtilization') or {}
-account=(cfg.get('oauthAccount') or {}).get('accountUuid')
-if not account or account!=u.get('accountUuid'):u={}
-windows={}
-for key in ('five_hour','seven_day'):
-    row=(u.get('utilization') or {}).get(key) or {}
-    if type(row.get('utilization')) in (int,float):
-        windows[key]={'used':row['utilization'],'reset':row.get('resets_at')}
-print(json.dumps({'at':u.get('fetchedAtMs'),'windows':windows}))"""
+READ_CACHE = Path(__file__).with_name("remote_usage.py").read_text()
 
 
 def cache_path():
@@ -116,31 +104,59 @@ def store(rows):
             os.replace(f.name, path)
 
 
-def observe(line):
-    if len(line) > 65536 or b'"rate_limit_event"' not in line:
-        return
-    try:
-        event = json.loads(line)
-        if event.get("type") != "rate_limit_event":
+class Observer:
+    def __init__(self):
+        self.seen = False
+
+    def observe(self, line):
+        if b'"rate_limit_event"' not in line and b'"result"' not in line[:128]:
             return
-        info = event["rate_limit_info"]
-        k = info.get("rateLimitType", info.get("rate_limit_type"))
-        used = info.get("utilization")
-        if k in WINDOWS and number(used) and 0 <= used <= 1:
-            store(
-                {
-                    k: row(
-                        used * 100,
-                        info.get("resetsAt", info.get("resets_at")),
-                        time.time(),
-                    )
-                }
+        if len(line) > 2_000_000:
+            activity.record("quota", "stream", "oversize")
+            return
+        try:
+            event = json.loads(line)
+            if not isinstance(event, dict):
+                return
+            if event.get("type") == "result":
+                activity.record("quota", "turn", "event" if self.seen else "no-event")
+                self.seen = False
+                return
+            if event.get("type") != "rate_limit_event":
+                return
+            self.seen = True
+            info = event.get("rate_limit_info", event.get("rateLimitInfo"))
+            if not isinstance(info, dict):
+                activity.record("quota", "event", "missing-info")
+                return
+            key = info.get("rateLimitType", info.get("rate_limit_type"))
+            used = info.get("utilization")
+            reset = info.get("resetsAt", info.get("resets_at"))
+            fields = (
+                ("type" if key is not None else "no-type")
+                + (".used" if used is not None else ".no-used")
+                + (".reset" if reset is not None else ".no-reset")
             )
-    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
-        pass
+            if key not in WINDOWS:
+                state = "other-window" if key is not None else "missing-window"
+            elif not number(used) or not 0 <= used <= 1:
+                state = "invalid-usage" if used is not None else "missing-usage"
+            else:
+                reading = row(used * 100, reset, time.time())
+                state = "invalid-reset"
+                if reading:
+                    store({key: reading})
+                    state = "parsed"
+            activity.record(
+                "quota", (key if key in WINDOWS else "event") + "." + fields, state
+            )
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            activity.record("quota", "stream", "parse-error")
+        except OSError:
+            activity.record("quota", "stream", "write-error")
 
 
-def fetch():
+def fetch(refresh=False):
     settings.require_remote()
     cmd = shlex.join(
         [
@@ -152,6 +168,7 @@ def fetch():
             "-I",
             "-c",
             READ_CACHE,
+            *([settings.CLAUDE] if refresh else []),
         ]
     )
     data = json.loads(
@@ -168,15 +185,34 @@ def fetch():
             ],
             stdin=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=12,
+            timeout=21 if refresh else 12,
         )
     )
-    if not number(data.get("at")):
-        return False
+    messages = {
+        "cache": "已读取远端缓存。",
+        "recent": "已使用 1 分钟内的远端缓存。",
+        "updated": "已从 Claude Code 更新额度。",
+        "fallback": "未取得新数据，已读取上次缓存。",
+    }
+    state = data.get("state", "cache")
+    if state not in messages or not number(data.get("at")):
+        activity.record("quota", "fetch", "unavailable")
+        return None
     rows = {
         k: row(v["used"], v.get("reset"), data["at"] / 1000)
         for k, v in data["windows"].items()
         if k in WINDOWS
     }
+    if not any(rows.values()):
+        activity.record("quota", "fetch", "empty")
+        return None
     store(rows)
-    return any(rows.values())
+    now = time.time()
+    if not any(
+        r and now - r["at"] < 3600 and (r["reset"] is None or r["reset"] > now)
+        for r in rows.values()
+    ):
+        activity.record("quota", "fetch", "stale")
+        return "远端缓存已过期，未取得新额度。"
+    activity.record("quota", "fetch", state)
+    return messages[state]

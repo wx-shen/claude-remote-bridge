@@ -76,16 +76,29 @@ enum Reader {
   @Published var now = Date()
   private var pendingRefresh = false
 
-  func fetchQuota() {
+  private var quotaFeedbackAt: Date?
+  @Published var quotaNote: String?
+  func fetchQuota(cacheOnly: Bool = false) {
     guard !fetchingQuota else { return }
     fetchingQuota = true
     quotaError = nil
+    quotaNote = nil
     Task {
       defer { fetchingQuota = false }
       do {
-        _ = try await Reader.manage(Request(action: "quota"), as: String.self)
+        quotaNote = try await Reader.manage(
+          Request(action: cacheOnly ? "quota" : "refreshQuota"), as: String.self)
         if refreshing { pendingRefresh = true } else { refresh() }
       } catch { quotaError = error.localizedDescription }
+      let completed = Date()
+      quotaFeedbackAt = completed
+      Task {
+        try? await Task.sleep(for: .seconds(12))
+        if quotaFeedbackAt == completed {
+          quotaNote = nil
+          quotaError = nil
+        }
+      }
     }
   }
   @Published var message: String?

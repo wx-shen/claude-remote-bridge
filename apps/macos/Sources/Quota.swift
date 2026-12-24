@@ -80,13 +80,22 @@ struct QuotaPanel: View {
       HStack {
         Text("Claude 订阅额度").font(.headline)
         Spacer()
-        Button(monitor.fetchingQuota ? "正在读取…" : "读取远端缓存") { monitor.fetchQuota() }
-          .buttonStyle(.borderless).disabled(monitor.fetchingQuota)
+        if monitor.fetchingQuota {
+          ProgressView().controlSize(.small)
+        } else {
+          Button("刷新额度") { monitor.fetchQuota() }.buttonStyle(.borderless)
+            .help("通过远端 Claude Code 查询订阅用量")
+          Button("读缓存") { monitor.fetchQuota(cacheOnly: true) }.buttonStyle(.borderless)
+            .help("仅读取远端缓存，不请求 Claude 服务")
+        }
       }
       QuotaRow(title: "5 小时", reading: quota.five_hour, now: monitor.now)
       QuotaRow(title: "7 天", reading: quota.seven_day, now: monitor.now)
       if let error = monitor.quotaError {
         Text(error).foregroundStyle(.orange).font(.caption).fixedSize(
+          horizontal: false, vertical: true)
+      } else if let note = monitor.quotaNote {
+        Text(note).foregroundStyle(.secondary).font(.caption).fixedSize(
           horizontal: false, vertical: true)
       } else if quota.label(monitor.now) == nil {
         Text("等待 Claude 返回用量。超过 1 小时或已重置的数据会隐藏。")

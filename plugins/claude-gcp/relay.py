@@ -305,6 +305,9 @@ def spawn(cmd, configs, project=None):
         send(b"@" + json.dumps([key, status, data]).encode() + b"\n")
 
     usage = gateway.usage_plugin(gateway.ACTIVE)
+    if usage is not None:
+        usage = usage.Observer()
+        activity.record("quota", "stream", "ready")
 
     def output():
         for line in proc.stdout:

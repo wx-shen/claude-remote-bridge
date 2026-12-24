@@ -258,15 +258,19 @@ def perform(req):
     action = req["action"]
     name = req.get("name", "")
     options = dict(settings.OPTIONS)
-    if action == "quota":
+    if action in ("quota", "refreshQuota"):
         import gateway
 
         plugin = gateway.usage_plugin(gateway.ACTIVE)
         if not plugin:
             raise Refused("用量插件已停用。")
-        if not plugin.fetch():
-            raise Refused("远端没有可用的额度缓存。")
-        return "已读取远端缓存。"
+        try:
+            result = plugin.fetch(refresh=action == "refreshQuota")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise Refused("无法读取额度，请检查远端连接和 Claude 登录状态。") from exc
+        if not result:
+            raise Refused("未获取到额度，请检查远端 Claude 登录状态或稍后重试。")
+        return result
     if action == "sessions":
         return activity.sessions()
     if action == "events":

@@ -20,7 +20,7 @@ files += [
     )
 ]
 plugins = {
-    "claude-usage": ["plugin.py"],
+    "claude-usage": ["plugin.py", "remote_usage.py"],
     "checks": ["plugin.py", "prompt.md"],
     "git": ["plugin.py", "prompt.md"],
     "orca": ["plugin.py", "prompt.md", "SKILL.md"],

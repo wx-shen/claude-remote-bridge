@@ -39,6 +39,7 @@ class Tests(unittest.TestCase):
         self.assertIsNone(gateway.usage_plugin({}))
         with (
             patch.object(usage, "CACHE", self.root),
+            patch.object(usage.activity, "record"),
             patch.object(usage.time, "time", return_value=1800000000),
         ):
 
@@ -46,7 +47,7 @@ class Tests(unittest.TestCase):
                 info = dict(
                     rateLimitType="five_hour", utilization=value, resetsAt=reset
                 )
-                usage.observe(
+                usage.Observer().observe(
                     json.dumps(
                         dict(
                             type="rate_limit_event",
@@ -73,6 +74,90 @@ class Tests(unittest.TestCase):
             self.assertNotIn("never-store", usage.cache_path().read_text())
             self.assertEqual(usage.cache_path().stat().st_mode & 0o777, 0o600)
 
+    def test_quota_diagnostics(self):
+        usage = gateway.usage_plugin(gateway.ACTIVE)
+        observer = usage.Observer()
+        with (
+            patch.object(usage.activity, "record") as log,
+            patch.object(usage, "CACHE", self.root),
+        ):
+            observer.observe(b'{"type":"result","result":"private"}')
+            log.assert_called_with("quota", "turn", "no-event")
+            observer.observe(
+                b'{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"private"}}'
+            )
+            observer.observe(
+                b'{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"seven_day"}}'
+            )
+            log.assert_called_with(
+                "quota", "seven_day.type.no-used.no-reset", "missing-usage"
+            )
+            observer.observe(
+                b'{"type":"rate_limit_event","rateLimitInfo":{"rate_limit_type":"seven_day","utilization":0.2}}'
+            )
+            log.assert_called_with("quota", "seven_day.type.used.no-reset", "parsed")
+            observer.observe(b'{"type":"result"}')
+            log.assert_called_with("quota", "turn", "event")
+            observer.observe(b'{"type":"result"}')
+            log.assert_called_with("quota", "turn", "no-event")
+            self.assertNotIn("private", str(log.call_args_list))
+
+    def test_quota_refresh(self):
+        import runpy
+        import io
+        from contextlib import redirect_stdout
+
+        usage = gateway.usage_plugin(gateway.ACTIVE)
+        remote = runpy.run_path(str(Path(usage.__file__).with_name("remote_usage.py")))
+        stale = {"at": 1000, "windows": {}}
+        fresh = {
+            "at": 1800000000000,
+            "windows": {k: {"used": 15, "reset": None} for k in usage.WINDOWS},
+        }
+        response = {
+            "type": "control_response",
+            "response": {
+                "request_id": "get_usage",
+                "subtype": "success",
+                "response": {"rate_limits_available": True, "account": "private"},
+            },
+        }
+        for expected, reads, output in [
+            ("updated", [stale, fresh], json.dumps(response).encode()),
+            ("recent", [fresh], b""),
+            ("fallback", [stale, stale], b"{}"),
+        ]:
+            buf = io.StringIO()
+            with (
+                patch.object(sys, "argv", ["-c", "/fake/claude"]),
+                patch.object(usage.time, "time", return_value=1800000000),
+                patch.dict(
+                    remote["main"].__globals__,
+                    snapshot=unittest.mock.Mock(side_effect=reads),
+                ),
+                patch.object(
+                    sp, "run", return_value=sp.CompletedProcess([], 0, output)
+                ) as run,
+                redirect_stdout(buf),
+            ):
+                remote["main"]()
+            result = json.loads(buf.getvalue())
+            self.assertEqual(result, dict(reads[-1], state=expected))
+            if expected == "recent":
+                run.assert_not_called()
+            else:
+                requests = [
+                    json.loads(line)
+                    for line in run.call_args.kwargs["input"].splitlines()
+                ]
+                self.assertEqual(
+                    [(r["type"], r["request"]["subtype"]) for r in requests],
+                    [
+                        ("control_request", "initialize"),
+                        ("control_request", "get_usage"),
+                    ],
+                )
+
     def test_quota_cache(self):
         usage = gateway.usage_plugin(gateway.ACTIVE)
         cache = dict(
@@ -94,6 +179,7 @@ class Tests(unittest.TestCase):
         with (
             patch.object(usage, "CACHE", self.root),
             patch.object(usage.settings, "require_remote"),
+            patch.object(usage.activity, "record"),
             patch.object(sp, "check_output", remote),
             patch.object(usage.time, "time", return_value=1798110000),
         ):
@@ -102,7 +188,7 @@ class Tests(unittest.TestCase):
                     oauthAccount=dict(accountUuid=account), cachedUsageUtilization=cache
                 )
                 (self.root / ".claude.json").write_text(json.dumps(cfg))
-                self.assertEqual(usage.fetch(), account == "demo")
+                self.assertEqual(bool(usage.fetch()), account == "demo")
             self.assertEqual(
                 usage.read(),
                 {"seven_day": dict(used=42, reset=1798246800, at=1798101033)},
