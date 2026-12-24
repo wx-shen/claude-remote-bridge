@@ -9,10 +9,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-import mirror
+from runtime import settings, servers
 
-import gateway
-from runtime import settings
+route = (
+    settings.bind_chat(os.getenv("ORCA_AGENT_SESSION_ID"))
+    if __name__ == "__main__" and "stream-json" in sys.argv
+    else None
+)
+import mirror  # noqa: E402
+import gateway  # noqa: E402
 
 if not {"claude-gcp", "mirror"} <= gateway.ACTIVE.keys():
     sys.exit("Claude 桥接或同步插件已关闭")
@@ -34,6 +39,58 @@ def chat_defaults(args):
     return defaults + args
 
 
+def resume_args(args, binding):
+    # A local Orca transcript cannot be passed off as a native Claude session.
+    if not binding or not binding.get("localOnly"):
+        return args
+    import re
+
+    sid = binding["provider"]
+    if not re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", sid):
+        raise RuntimeError("无效的会话绑定")
+    if not any(
+        arg in ("--resume", "-r", "--resume=" + sid, "-r=" + sid) for arg in args
+    ):
+        return args
+    clean = []
+    match = False
+    it = iter(args)
+    for arg in it:
+        flag, sep, val = arg.partition("=")
+        if flag not in ("--resume", "-r", "--resume-session-at"):
+            clean.append(arg)
+            continue
+        value = val if sep else next(it, None)
+        if flag != "--resume-session-at":
+            if value != sid:
+                return args
+            match = True
+    if not match:
+        return args
+    probe = """import os,sys
+from pathlib import Path
+base=Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')/'projects'
+if not base.is_dir():sys.exit(2)
+print('present' if any((d/(sys.argv[1]+'.jsonl')).exists() for d in base.iterdir() if d.is_dir()) else 'missing')"""
+    command = servers.command(settings.PROFILE, ["python3", "-I", "-c", probe, sid])
+    result = sp.run(
+        mirror.SSH + ["-T", settings.HOST, command],
+        capture_output=True,
+        stdin=sp.DEVNULL,
+        timeout=18,
+    )
+    if result.returncode or result.stdout.strip() not in (b"present", b"missing"):
+        raise RuntimeError("无法核对远端会话，已保留原上下文。")
+    if result.stdout.strip() == b"present":
+        return args
+    if any(
+        a.partition("=")[0] in ("--session-id", "--fork-session", "--continue", "-c")
+        for a in clean
+    ):
+        raise RuntimeError("会话恢复参数冲突，未更改原会话。")
+    return ["--session-id", sid, *clean]
+
+
 def launch(args):
     settings.require_remote()
     if args == ["--sync-status"]:
@@ -53,6 +110,17 @@ def launch(args):
     project = next((d for d in [cwd, *cwd.parents] if (d / ".git").exists()), None)
     import signal
 
+    # Restrict only this remote bridge. Standalone Mac MCP keeps its own registry.
+    if (
+        settings.SERVER_ID != servers.LEGACY
+        and settings.PROFILE.get("shareExtras") != "yes"
+    ):
+        gateway.ACTIVE = {
+            k: v
+            for k, v in gateway.ACTIVE.items()
+            if v["directory"].parent == gateway.ROOT / "plugins"
+        }
+        gateway.OPTIONS = dict(gateway.OPTIONS, extraPrompt="")
     import relay
 
     native = "stream-json" in args and bool(os.getenv("ORCA_AGENT_SESSION_ID"))
@@ -69,12 +137,11 @@ def launch(args):
                 configs.update(data["mcpServers"])
             else:
                 clean.append(a)
-        args = chat_defaults(clean)
+        args = resume_args(chat_defaults(clean), route)
     if project is None:
         if cwd != Path.home():
             raise RuntimeError("请从单个 Git 工作区打开 Claude Chat。")
-        if not native:
-            return old["main"]()
+        # Interactive launches use the same selected runtime as native Chat.
     elif (
         not old["is_safe_mount_dir"](project)
         or not project.is_relative_to(Path.home())
@@ -96,6 +163,17 @@ def launch(args):
     ):
         raise RuntimeError("仅支持通过 Orca 原生 Claude Chat 转发托管 MCP")
     args = old["rewrite_args"](args, [project] if project else [])
+    destination = settings.WORKDIR
+    if project:
+        base = servers.mirror_path(settings.PROFILE, project)
+        destination = str(Path(base) / cwd.relative_to(project))
+        if base != str(project):
+            args = [
+                base + a[len(str(project)) :]
+                if a == str(project) or a.startswith(str(project) + "/")
+                else a
+                for a in args
+            ]
     env = [
         k + "=" + os.environ[k]
         for k in sorted(old["FORWARD_ENV_KEYS"])
@@ -104,7 +182,7 @@ def launch(args):
     prefix = ["python3", "-I", "-c", relay.GUEST.read_text()] if native else []
     cmd = (
         "cd "
-        + shlex.quote(str(cwd) if project else old["CAGE_WORKDIR"])
+        + shlex.quote(destination)
         + " && exec "
         + shlex.join(["env", *env, *prefix, old["REMOTE_CLAUDE"], *args])
     )
@@ -114,7 +192,9 @@ def launch(args):
         (lambda command: relay.spawn(command, configs, project)) if native else sp.Popen
     )
     if not project:
-        proc = spawn(mirror.SSH + ["-T", settings.HOST, cage(cmd)])
+        proc = spawn(
+            mirror.SSH + ["-tt" if tty else "-T", settings.HOST, cage(cmd, tty)]
+        )
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, lambda n, f: proc.send_signal(n))
         return proc.wait()

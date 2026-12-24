@@ -1,0 +1,24 @@
+{
+  "modes": [
+    {"id":"ssh","title":"SSH 直连","hint":"使用独立的 Linux 普通用户。远端 Claude 能访问该用户的文件和网络。"},
+    {"id":"cage","title":"SSH + Cage","hint":"通过宿主机进入已有 Cage。宿主机用户和容器用户可以不同。"}
+  ],
+  "sections": [
+    {"title":"连接", "fields":[
+      {"key":"label","title":"显示名称","placeholder":"默认使用主机地址"},
+      {"key":"sshHost","title":"主机","placeholder":"SSH 别名、域名或 IPv4","required":true},
+      {"key":"sshUser","title":"登录用户","placeholder":"Linux 普通用户，例如 developer","modes":["ssh"],"required":true},
+      {"key":"sshUser","title":"登录用户","placeholder":"留空使用 SSH 配置","modes":["cage"]},
+      {"key":"port","title":"端口","kind":"port","placeholder":"使用 SSH 配置，通常为 22"},
+      {"key":"identityFile","title":"SSH 私钥","kind":"file","placeholder":"使用本机 SSH 配置或代理"}
+    ]},
+    {"title":"运行环境", "fields":[
+      {"key":"remoteClaude","title":"Claude 程序","modes":["ssh"],"default":"/home/{sshUser}/.local/bin/claude","placeholder":"Claude 可执行文件的绝对路径","required":true},
+      {"key":"guestUser","title":"容器用户","placeholder":"例如 developer","modes":["cage"],"required":true},
+      {"key":"cageBin","title":"Cage 程序","modes":["cage"],"default":"/home/{sshUser}/.claude-cage/cloud-host/bin/cage","placeholder":"/home/operator/.claude-cage/cloud-host/bin/cage","required":true},
+      {"key":"cageWorkdir","title":"宿主工作目录","modes":["cage"],"default":"/home/{sshUser}/.claude-cage-downloads","placeholder":"/home/operator/.claude-cage-downloads","required":true},
+      {"key":"remoteClaude","title":"Claude 程序","modes":["cage"],"default":"/home/{guestUser}/.local/bin/claude","placeholder":"Claude 可执行文件的绝对路径","required":true},
+      {"key":"shareExtras","title":"扩展","kind":"toggle","placeholder":"允许此主机使用外部插件和附加提示词"}
+    ]}
+  ]
+}

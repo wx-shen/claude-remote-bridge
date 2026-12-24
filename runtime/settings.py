@@ -23,15 +23,48 @@ if (
 NODE_BIN = Path(
     OPTIONS.get("nodeBin") or Path(shutil.which("node") or "/usr/bin/node").parent
 ).resolve()
-HOST = OPTIONS.get("sshHost", "")
-CAGE_BIN = OPTIONS.get("cageBin", "")
-WORKDIR = OPTIONS.get("cageWorkdir", "")
-GUEST = OPTIONS.get("guestUser", "")
-CLAUDE = OPTIONS.get("remoteClaude", "")
+from runtime import servers  # noqa: E402
+
+SERVER_ID = OPTIONS.get("activeServer", servers.LEGACY)
+PROFILE = servers.profiles(OPTIONS).get(SERVER_ID, {})
+HOST = PROFILE.get("sshHost", "")
+CAGE_BIN = PROFILE.get("cageBin", "")
+WORKDIR = PROFILE.get("cageWorkdir", "")
+GUEST = PROFILE.get("guestUser", "")
+CLAUDE = PROFILE.get("remoteClaude", "")
+SYNC_DIR = servers.directory(SERVER_ID)
+ENDPOINT = servers.endpoint(SERVER_ID)
+
+
+def bind_chat(session):
+    """Choose the pinned endpoint before importing mirror, remote or adapters."""
+    global \
+        SERVER_ID, \
+        PROFILE, \
+        HOST, \
+        CAGE_BIN, \
+        WORKDIR, \
+        GUEST, \
+        CLAUDE, \
+        SYNC_DIR, \
+        ENDPOINT
+    route = OPTIONS.get("chatRoutes", {}).get(session)
+    if not route:
+        return None
+    SERVER_ID = route["server"]
+    PROFILE = servers.resolve(OPTIONS, SERVER_ID)
+    HOST = PROFILE["sshHost"]
+    CAGE_BIN = PROFILE.get("cageBin", "")
+    WORKDIR = PROFILE["cageWorkdir"]
+    GUEST = PROFILE["guestUser"]
+    CLAUDE = PROFILE["remoteClaude"]
+    SYNC_DIR = servers.directory(SERVER_ID)
+    ENDPOINT = servers.endpoint(SERVER_ID)
+    return route
 
 
 def require_remote():
-    validate_remote(HOST, GUEST, CAGE_BIN, WORKDIR, CLAUDE)
+    servers.resolve(OPTIONS, SERVER_ID)
 
 
 def validate_remote(HOST, GUEST, CAGE_BIN, WORKDIR, CLAUDE):

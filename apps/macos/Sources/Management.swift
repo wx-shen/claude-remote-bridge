@@ -10,6 +10,9 @@ struct Preferences: Decodable {
   let nativeApproval: Bool
   let blocked: [String]
   let host: [String: String]
+  let servers: [String: [String: String]]
+  let activeServer: String
+  let connectionForm: ConnectionForm
   let directories: [String]
   let prompt: String
   let skills, commands: [Item]
@@ -73,6 +76,12 @@ struct Pending: Identifiable {
   @Published var feedback = ""
   @Published var failed = false
   @Published var fields: [String: String] = [:]
+  @Published var selectedServer = ""
+  func select(_ id: String) {
+    selectedServer = id
+    fields = preferences?.servers[id] ?? ["mode": "ssh"]
+    feedback = ""
+  }
   @Published var prompt = ""
   @Published var showSetup = false
   @AppStorage("setupDismissed") var dismissed = false
@@ -82,7 +91,8 @@ struct Pending: Identifiable {
     do {
       let info = try await Reader.manage(Request(action: "describe"), as: Preferences.self)
       if preferences == nil {
-        fields = info.host
+        selectedServer = info.servers[info.activeServer] == nil ? "" : info.activeServer
+        fields = info.servers[selectedServer] ?? ["mode": "ssh"]
         prompt = info.prompt
         if !dismissed && fields["sshHost", default: ""].isEmpty { showSetup = true }
       }
@@ -103,11 +113,26 @@ struct Pending: Identifiable {
     Task {
       defer { busy = false }
       do {
-        feedback = try await Reader.manage(request, as: String.self)
-        if request.action != "testHost" {
+        let result = try await Reader.manage(request, as: String.self)
+        if ["loginCommand", "terminalCommand"].contains(request.action) {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(result, forType: .string)
+          feedback = "已复制命令，请在 Mac 终端中核对并运行。"
+          return
+        }
+        let previous = Set(preferences?.servers.keys.map { $0 } ?? [])
+        if !["testHost", "inspectServer"].contains(request.action) {
           await load()
+          if let info = preferences {
+            if request.action == "saveServer" {
+              select(info.servers.keys.first { !previous.contains($0) } ?? selectedServer)
+            } else if ["selectServer", "removeServer"].contains(request.action) {
+              select(info.activeServer)
+            }
+          }
           reload?()
         }
+        feedback = result
       } catch {
         failed = true
         feedback =
@@ -143,52 +168,6 @@ struct Feedback: View {
   }
 }
 
-struct HostForm: View {
-  @EnvironmentObject var manager: Manager
-  let fields = [
-    ("sshHost", "SSH 别名", "my-server"),
-    ("cageBin", "Cage 程序", "/home/operator/.claude-cage/cloud-host/bin/cage"),
-    ("cageWorkdir", "宿主工作目录", "/home/operator/.claude-cage-downloads"),
-    ("guestUser", "容器用户", "developer"),
-    ("remoteClaude", "Claude 程序", "/home/developer/.local/bin/claude"),
-  ]
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Label("远程主机", systemImage: "server.rack").font(.title3.bold())
-      Text("使用本机 SSH 配置。测试只在指定 Cage 中读取 Claude 版本，不会同步文件。请先确认主机指纹。")
-        .foregroundStyle(.secondary)
-      Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 12) {
-        ForEach(fields, id: \.0) { key, title, example in
-          GridRow {
-            Text(title)
-            TextField(
-              example,
-              text: Binding(
-                get: { manager.fields[key] ?? "" },
-                set: {
-                  manager.fields[key] = $0
-                  manager.feedback = ""
-                })
-            ).textFieldStyle(
-              .roundedBorder
-            ).accessibilityLabel(title)
-          }
-        }
-      }
-      HStack {
-        Button("测试连接") { manager.execute(Request(action: "testHost", host: manager.fields)) }
-        Spacer()
-        Button("还原") {
-          manager.fields = manager.preferences?.host ?? [:]
-          manager.feedback = ""
-        }
-        Button("保存主机") { manager.execute(Request(action: "saveHost", host: manager.fields)) }
-          .buttonStyle(.borderedProminent).disabled(manager.fields == manager.preferences?.host)
-      }
-    }.padding(20).panel().disabled(manager.busy)
-  }
-}
-
 struct Setup: View {
   @EnvironmentObject var manager: Manager
   @State private var step = 0
@@ -203,10 +182,10 @@ struct Setup: View {
       ProgressView(value: Double(step + 1), total: 3)
       if step == 0 {
         Text("在 Mac 上使用 Git 和开发工具，通过 SSH 在远端运行 Claude Code。")
-        Text("仅使用本地工具可以跳过设置。启用远程桥接前，请准备好 SSH、Cage、Claude Code 和 Mutagen。同步的代码、技能和工具返回结果会发送至受信任的远端。")
+        Text("准备好 SSH 登录和 Linux 普通用户。可直连或使用已有 Cage。下一步可在「更多」中初始化环境和复制登录命令。仅向可信服务器同步代码、技能和工具结果。")
           .foregroundStyle(.secondary)
       } else if step == 1 {
-        HostForm()
+        ScrollView { ConnectionEditor() }.frame(height: 400)
       } else {
         Text("主机已保存。安装需要的 CLI 入口后，即可从 Git 工作树启动。安装不会替换已有的其他程序。")
         CommandLinks()
@@ -228,7 +207,7 @@ struct Setup: View {
           }
         }.buttonStyle(.borderedProminent).disabled(
           step == 1
-            && (manager.fields != manager.preferences?.host
+            && (manager.fields != manager.preferences?.servers[manager.selectedServer]
               || manager.fields["sshHost", default: ""].isEmpty)
         )
       }.disabled(manager.busy)

@@ -13,11 +13,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/claude-gcp"))
+import hosts
 import mirror
 import remote
 import skills
 
-from runtime import activity, settings
+from runtime import activity, settings, servers
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -75,7 +76,10 @@ def describe(options):
     return dict(
         blocked=options.get("blockedApprovals", []),
         nativeApproval=settings.APPROVAL.is_file(),
-        host={k: options.get(k, "") for k in FIELDS},
+        host=settings.PROFILE or {k: "" for k in FIELDS},
+        servers=servers.profiles(options),
+        activeServer=settings.SERVER_ID,
+        connectionForm=hosts.FORM,
         directories=options.get("pluginDirs", []),
         prompt=options.get("extraPrompt", ""),
         skills=[
@@ -191,8 +195,8 @@ def sync_action(action, sid):
         if (
             row.get("name") != name
             or row["alpha"]["path"] != str(root)
-            or row["beta"]["path"] != str(root)
-            or row["beta"].get("host") != "cage-sync"
+            or row["beta"]["path"] != servers.mirror_path(settings.PROFILE, root)
+            or row["beta"].get("host") != settings.ENDPOINT
         ):
             raise Refused("同步两端不匹配。")
         if row.get("conflicts"):
@@ -295,6 +299,35 @@ def perform(req):
         return "已保存。新版审批助手会在下次请求时读取策略。"
     if action == "describe":
         return describe(options)
+    if action in (
+        "saveServer",
+        "selectServer",
+        "removeServer",
+        "inspectServer",
+        "terminalCommand",
+        "loginCommand",
+        "initServer",
+    ):
+        try:
+            if action in ("saveServer", "selectServer", "removeServer"):
+                servers_changed = dict(options)
+                hosts.change(servers_changed, action, name, req.get("host"))
+                return save(servers_changed)
+            host = hosts.normalize(req["host"])
+            if action == "inspectServer":
+                return hosts.inspect(host)
+            if action == "initServer":
+                import gateway
+
+                meta = gateway.ACTIVE.get("server-setup")
+                if not meta or meta["directory"] != ROOT / "plugins/server-setup":
+                    raise Refused("请先启用 server-setup 插件。")
+                return gateway.load("server-setup").initialize(host)
+            return hosts.terminal(host, action == "loginCommand")
+        except ValueError as exc:
+            raise Refused(str(exc)) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise Refused("操作超时，请检查服务器环境后再试。") from exc
     if action == "testHost":
         return probe(req["host"])
     if action == "repair":
@@ -302,12 +335,14 @@ def perform(req):
     if action in ("pause", "resume", "flush", "reconnect"):
         return sync_action(action, name)
     if action == "saveHost":
+        if options.get("servers"):
+            raise Refused("已启用多主机，请使用服务器管理页面保存连接。")
         host = req["host"]
         validate_host(host)
         if (
             settings.HOST
             and any(options.get(k) != host[k] for k in FIELDS if k != "remoteClaude")
-            and any(mirror.DATA.glob("*.ready"))
+            and (any(mirror.DATA.glob("*.ready")) or options.get("chatRoutes"))
         ):
             raise Refused(
                 "已有工作区绑定此主机。为保护同步历史，请先迁移工作区，再更换同步端。可单独测试新主机。"

@@ -185,6 +185,15 @@ def sessions():
         sid = agent["orcaSessionId"]
         info = usage(sid)
         provider = info.pop("provider", None)
+        binding = settings.OPTIONS.get("chatRoutes", {}).get(sid, {})
+        target = settings.servers.profiles(settings.OPTIONS).get(
+            binding.get("server"), {}
+        )
+        if target:
+            info["server"] = target.get("label") or target["sshHost"]
+            info["localHistory"] = binding.get(
+                "localOnly", False
+            ) and provider == binding.get("provider")
         pids = procs.get(provider, [])
         pid = pids[0] if len(pids) == 1 else None
         services = sorted(

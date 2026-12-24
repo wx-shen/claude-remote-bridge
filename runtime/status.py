@@ -77,9 +77,7 @@ def snapshot(root, plugins, active):
                     [str(MUTAGEN), "sync", "list", "--template", "{{ json . }}"],
                     env=dict(
                         os.environ,
-                        MUTAGEN_DATA_DIRECTORY=str(
-                            Path.home() / ".local/share/claude-gcp-sync"
-                        ),
+                        MUTAGEN_DATA_DIRECTORY=str(settings.SYNC_DIR),
                         MUTAGEN_SSH_PATH=str(root / "plugins/mirror/transport"),
                     ),
                     stdin=subprocess.DEVNULL,
@@ -103,7 +101,7 @@ def snapshot(root, plugins, active):
     usage = gateway.usage_plugin(active) if host else None
     return dict(
         quota=usage.read() if usage else None,
-        host=host,
+        host=settings.PROFILE.get("label") or host,
         warning=warning,
         workspaces=rows,
         checks=dependencies(root, active),

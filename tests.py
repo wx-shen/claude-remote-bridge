@@ -397,6 +397,30 @@ class Tests(unittest.TestCase):
         import runpy
 
         bridge = runpy.run_path(str(gateway.ROOT / "plugins/claude-gcp/bridge"))
+        sid = uid(9)
+        route = dict(localOnly=True, provider=sid)
+        resume = bridge["resume_args"]
+        args = [
+            "--resume",
+            sid,
+            "--resume-session-at=" + uid(10),
+            "--output-format",
+            "stream-json",
+        ]
+        with patch.object(sp, "run") as check:
+            self.assertEqual(resume(args, None), args)
+            self.assertEqual(resume(args, dict(route, provider=uid(8))), args)
+            check.assert_not_called()
+            check.return_value = sp.CompletedProcess([], 0, b"present")
+            self.assertEqual(resume(args, route), args)
+            check.return_value = sp.CompletedProcess([], 0, b"missing")
+            self.assertEqual(
+                resume(args, route),
+                ["--session-id", sid, "--output-format", "stream-json"],
+            )
+            check.return_value = sp.CompletedProcess([], 255, b"")
+            with self.assertRaises(RuntimeError):
+                resume(args, route)
         self.assertIn("--model=claude-opus-5-6", bridge["chat_defaults"]([]))
         self.assertFalse(
             any(
@@ -497,6 +521,122 @@ class Tests(unittest.TestCase):
         marker.parent.mkdir(parents=True)
         marker.touch()
         action("saveHost", False, host=dict(host, sshHost="other"))
+
+    def test_server_profiles(self):
+        from runtime import manage, servers
+
+        env = dict(os.environ, HOME=str(self.root), CRB_BUILTINS_ONLY="0")
+
+        def action(op, ok=True, **kw):
+            result = json.loads(
+                sp.check_output(
+                    [gateway.ROOT / "bin/crb", "manage"],
+                    env=env,
+                    input=json.dumps(dict(action=op, **kw)).encode(),
+                )
+            )
+            self.assertEqual(result["ok"], ok, result)
+            return result.get("result")
+
+        legacy = dict(
+            sshHost="example",
+            cageBin="/bin/cage",
+            cageWorkdir="/home/test",
+            guestUser="tester",
+            remoteClaude="/bin/claude",
+        )
+        action("saveHost", host=legacy)
+        marker = self.root / ".local/share/claude-gcp-sync/demo.ready"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        key = self.root / "key with spaces"
+        key.write_text("secret-test-only")
+        raw = dict(
+            mode="ssh",
+            sshHost="192.0.2.1",
+            sshUser="developer",
+            port="2222",
+            identityFile=str(key),
+            label="Test",
+        )
+        action("saveServer", host=raw)
+        info = action("describe")
+        self.assertEqual(info["activeServer"], "legacy")
+        sid = next(k for k in info["servers"] if k != "legacy")
+        action("selectServer", name=sid)
+        current = action("describe")["host"]
+        self.assertEqual(current["remoteClaude"], "/home/developer/.local/bin/claude")
+        self.assertEqual(
+            servers.command(current, ["echo", "hello world"]), "echo 'hello world'"
+        )
+        self.assertNotIn("secret-test-only", json.dumps(current))
+        self.assertIn(str(key), servers.ssh(current))
+        self.assertIn("2222", servers.ssh(current))
+        self.assertIn("auth login", action("loginCommand", host=current))
+        config = json.loads(
+            (self.root / ".config/claude-remote-bridge/config.json").read_text()
+        )
+        self.assertEqual(servers.resolve(config, "legacy"), legacy)
+        self.assertEqual(servers.resolve(config, sid), current)
+        self.assertEqual(servers.identifier(dict(current, shareExtras="yes")), sid)
+        self.assertNotIn("shareExtras", current)
+        self.assertEqual(
+            servers.command(legacy, ["claude", "--version"]),
+            "/bin/cage run --workdir /home/test claude --version",
+        )
+        self.assertNotEqual(servers.endpoint(sid), servers.endpoint("legacy"))
+        self.assertNotEqual(servers.mirror_path(current, self.root), str(self.root))
+        action("saveServer", False, host=raw)
+        action("removeServer", False, name=sid)
+        action("selectServer", name="legacy")
+        action("removeServer", name=sid)
+        self.assertEqual(action("describe")["host"], legacy)
+        self.assertTrue(marker.exists())
+        for invalid in [
+            dict(port="-1"),
+            dict(port="65536"),
+            dict(sshHost="-oX"),
+            dict(sshUser="root"),
+            dict(mode="custom"),
+            dict(remoteClaude="/bin/../bad"),
+            dict(identityFile="relative"),
+        ]:
+            with self.assertRaises(ValueError):
+                manage.hosts.normalize({**raw, **invalid})
+
+    def test_setup_plugin(self):
+        from runtime import manage
+
+        plugin = gateway.load("server-setup")
+        host = manage.hosts.normalize(
+            dict(mode="ssh", sshHost="example", sshUser="developer")
+        )
+        with self.assertRaises(ValueError):
+            plugin.binaries(b"invalid", "arm64", "arm64")
+        with (
+            patch.object(plugin, "TOOLS", self.root / "tools"),
+            patch.object(plugin, "binaries", return_value=(b"client", b"agent")),
+            patch.object(
+                sp,
+                "run",
+                side_effect=[
+                    sp.CompletedProcess([], 0, b"x86_64"),
+                    sp.CompletedProcess([], 0, b"archive"),
+                    sp.CompletedProcess([], 0, b""),
+                ],
+            ) as run,
+        ):
+            plugin.initialize(host)
+            self.assertEqual((plugin.TOOLS / "mutagen").read_bytes(), b"client")
+            self.assertEqual(run.call_args.kwargs["input"], b"agent")
+            self.assertNotIn("sudo", run.call_args.args[0][-1])
+        for code in (
+            plugin.PREFLIGHT,
+            plugin.INSTALL,
+            manage.hosts.CHECK,
+            manage.mirror.USER_PREP,
+        ):
+            compile(code, "remote", "exec")
 
     def test_sync_controls(self):
         import hashlib

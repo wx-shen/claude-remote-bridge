@@ -51,6 +51,6 @@ tar -xzf "dist/$file" -C "$work/verify"
 export HOME="$work/home"
 root="$work/verify/$name"
 "$root/$app/Contents/Helpers/crb" manage <<<'{"action":"repair","name":"crb"}' | /usr/bin/python3 -c 'import json,sys;assert json.load(sys.stdin)["ok"]'
-"$HOME/.local/bin/crb" status --json | /usr/bin/python3 -c 'import json,sys;s=json.load(sys.stdin);assert len(s["plugins"])==10 and not any(p["external"] for p in s["plugins"])'
+"$HOME/.local/bin/crb" status --json | /usr/bin/python3 -c 'import json,sys;s=json.load(sys.stdin);assert len(s["plugins"])==11 and not any(p["external"] for p in s["plugins"])'
 codesign --verify --strict --deep "$root/$app"
 (cd dist && shasum -a 256 "$file" > "$file.sha256" && shasum -a 256 -c "$file.sha256")

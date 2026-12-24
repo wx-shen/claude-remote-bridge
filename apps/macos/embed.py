@@ -16,11 +16,13 @@ files += [
         "monitor",
         "policy",
         "settings",
+        "servers",
         "status",
     )
 ]
 plugins = {
     "claude-usage": ["plugin.py", "remote_usage.py"],
+    "server-setup": ["plugin.py"],
     "checks": ["plugin.py", "prompt.md"],
     "git": ["plugin.py", "prompt.md"],
     "orca": ["plugin.py", "prompt.md", "SKILL.md"],
@@ -28,6 +30,8 @@ plugins = {
     "skills": ["skills.py"],
     "claude-gcp": [
         "bridge",
+        "connection.json",
+        "hosts.py",
         "guest.py",
         "legacy-sshfs",
         "relay.py",

@@ -1,40 +1,25 @@
 #!/usr/bin/python3 -I
-"""Mutagen transport. Only the pinned synchronizer command may cross SSH."""
+"""Resolve only the endpoint stored in this Mutagen session, never the current default."""
 
 import os
 import re
-import shlex
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from runtime import settings
+from runtime import settings, servers
 
-settings.require_remote()
 if (
     len(sys.argv) < 3
-    or sys.argv[-2] != "cage-sync"
+    or not re.fullmatch(r"cage-sync|crb-[a-f0-9]{20}", sys.argv[-2])
     or not re.fullmatch(
         r"\.mutagen/agents/0\.18\.1/mutagen-agent synchronizer --log-level=[a-z]+",
         sys.argv[-1],
     )
 ):
     sys.exit(64)
-remote = (
-    shlex.join([settings.CAGE_BIN, "run", "--workdir", settings.WORKDIR])
-    + f" /home/{settings.GUEST}/"
-    + sys.argv[-1]
-)
-os.execv(
-    "/usr/bin/ssh",
-    [
-        "ssh",
-        "-T",
-        "-oBatchMode=yes",
-        "-oConnectTimeout=10",
-        "-oServerAliveInterval=15",
-        "-oServerAliveCountMax=3",
-        settings.HOST,
-        remote,
-    ],
-)
+key = servers.LEGACY if sys.argv[-2] == "cage-sync" else sys.argv[-2][4:]
+host = servers.resolve(settings.OPTIONS, key)
+agent = "/home/" + host["guestUser"] + "/" + sys.argv[-1]
+remote = servers.command(host, agent.split())
+os.execv("/usr/bin/ssh", servers.ssh(host) + ["-T", host["sshHost"], remote])

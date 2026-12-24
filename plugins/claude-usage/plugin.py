@@ -5,14 +5,13 @@ import hashlib
 import json
 import math
 import os
-import shlex
 import subprocess
 import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
 
-from runtime import activity, settings
+from runtime import activity, servers, settings
 
 WINDOWS = ("five_hour", "seven_day")
 CACHE = Path.home() / ".cache/claude-gcp-bridge"
@@ -23,6 +22,8 @@ def cache_path():
     identity = json.dumps(
         [settings.HOST, settings.GUEST, settings.CAGE_BIN, settings.CLAUDE]
     )
+    if settings.SERVER_ID != servers.LEGACY:
+        identity += settings.SERVER_ID
     return CACHE / (
         "quota-" + hashlib.sha256(identity.encode()).hexdigest()[:20] + ".json"
     )
@@ -158,28 +159,21 @@ class Observer:
 
 def fetch(refresh=False):
     settings.require_remote()
-    cmd = shlex.join(
+    cmd = servers.command(
+        settings.PROFILE,
         [
-            settings.CAGE_BIN,
-            "run",
-            "--workdir",
-            settings.WORKDIR,
             "python3",
             "-I",
             "-c",
             READ_CACHE,
             *([settings.CLAUDE] if refresh else []),
-        ]
+        ],
     )
     data = json.loads(
         subprocess.check_output(
             [
-                "/usr/bin/ssh",
+                *servers.ssh(settings.PROFILE),
                 "-T",
-                "-oBatchMode=yes",
-                "-oStrictHostKeyChecking=yes",
-                "-oConnectTimeout=6",
-                "-oClearAllForwardings=yes",
                 settings.HOST,
                 cmd,
             ],

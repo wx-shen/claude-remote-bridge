@@ -82,7 +82,8 @@ struct Dashboard: View {
                 ExtensionFolders()
                 PluginList(items: s.plugins, query: $query)
               case .host:
-                HostForm()
+                ServerList()
+                ConnectionEditor()
                 CommandLinks()
                 Button("重新打开设置向导") { manager.showSetup = true }
               case .skills: SkillSettings()

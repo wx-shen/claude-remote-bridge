@@ -11,21 +11,13 @@ import sys
 import time
 from pathlib import Path
 
-from runtime.settings import (
-    HOST,
-    WORKDIR as CAGE_WORKDIR,
-    CAGE_BIN,
-    CLAUDE as REMOTE_CLAUDE,
-)
+from runtime import servers, settings
+from runtime.settings import HOST, CLAUDE as REMOTE_CLAUDE
 
 CACHE_DIR = Path.home() / ".cache" / "claude-gcp-bridge"
-SSH_BASE = [
-    "/usr/bin/ssh",
-    "-oBatchMode=yes",
-    "-oConnectTimeout=10",
-    "-oServerAliveInterval=15",
-    "-oServerAliveCountMax=3",
-]
+if settings.SERVER_ID != servers.LEGACY:
+    CACHE_DIR = CACHE_DIR / settings.SERVER_ID
+SSH_BASE = servers.ssh(settings.PROFILE)
 SENSITIVE_HOME_DIRS = {
     ".ssh",
     ".gnupg",
@@ -59,8 +51,7 @@ FORWARD_ENV_KEYS = {
 
 
 def cage_remote_cmd(inner_sh: str, tty: bool = False) -> str:
-    tty_flag = "--tty " if tty else ""
-    return f"{CAGE_BIN} run {tty_flag}--workdir {shlex.quote(CAGE_WORKDIR)} sh -c {shlex.quote(inner_sh)}"
+    return servers.command(settings.PROFILE, ["sh", "-c", inner_sh], tty)
 
 
 def run_remote_simple(args: list[str], cache_key: str | None = None) -> int:

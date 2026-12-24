@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from runtime import settings  # noqa: E402
 
 settings.require_remote()
+if settings.SERVER_ID != "legacy":
+    sys.exit("旧 SSHFS 检查仅支持原有 Cage 主机，请使用远程主机环境检查。")
 CAGE = settings.CAGE_BIN + " run "
 PROFILE = """(version 1)(deny default)(import "dyld-support.sb")
 (allow process-exec sysctl-read mach-lookup file-read-metadata)

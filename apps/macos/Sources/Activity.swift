@@ -2,7 +2,8 @@ import SwiftUI
 
 struct BridgeSession: Decodable, Identifiable {
   let id, workspace, state: String
-  let model: String?
+  let model, server: String?
+  let localHistory: Bool?
   let used, window, threshold, pid: Int?
   let services: [String]
 }
@@ -34,6 +35,13 @@ struct SessionList: View {
             }
             Text(s.id).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(
               .enabled)
+            if let server = s.server {
+              Label(server, systemImage: "server.rack").foregroundStyle(.teal)
+              if s.localHistory == true {
+                Text("迁移前的历史仅在 Mac 保留。远端缺少原生记录时，下次发送将从新上下文开始。")
+                  .font(.caption).foregroundStyle(.orange)
+              }
+            }
             if let model = s.model { Text(model).font(.callout.monospaced()) }
             if let used = s.used, let window = s.window, window > 0 {
               let ratio = Double(used) / Double(window)

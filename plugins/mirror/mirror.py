@@ -8,22 +8,16 @@ import subprocess as sp
 import time
 from pathlib import Path
 
-from runtime import settings
+from runtime import servers, settings
 
 BASE = Path(__file__).resolve().parent
-DATA = Path.home() / ".local/share/claude-gcp-sync"
+DATA = settings.SYNC_DIR
 ENV = dict(
     os.environ,
     MUTAGEN_SSH_PATH=str(BASE / "transport"),
     MUTAGEN_DATA_DIRECTORY=str(DATA),
 )
-SSH = [
-    "/usr/bin/ssh",
-    "-oBatchMode=yes",
-    "-oConnectTimeout=10",
-    "-oServerAliveInterval=15",
-    "-oServerAliveCountMax=3",
-]
+SSH = servers.ssh(settings.PROFILE)
 IGNORE = ".git .env .env.* *.pem *.key *.p12 *.pfx .npmrc .netrc .pypirc .ssh .aws .kube .gnupg .DS_Store .credentials.json .mcp.json .claude/settings.local.json node_modules .pnpm-store .venv venv __pycache__ .cache .next .nuxt .turbo .gradle coverage dist build target .idea".split()
 # Only initialize a new, empty directory. Do not take over a previous mount.
 PREP = """import os,sys,stat,pwd
@@ -98,6 +92,20 @@ def verify(name):
     report.unlink(missing_ok=True)
 
 
+USER_PREP = """import os,sys
+from pathlib import Path
+p=Path(sys.argv[1]); home=Path.home()
+if p.parent!=home/'.local/share/crb/workspaces' or os.getuid()==0:sys.exit('请核对直连普通用户及主目录')
+for d in [home/'.local',home/'.local/share',home/'.local/share/crb',p.parent,p]:
+ if d.is_symlink() or d.is_mount():sys.exit('镜像路径含链接或挂载')
+ if not d.exists():
+  if sys.argv[2]!='new':sys.exit('远端镜像丢失，已阻止反向删除')
+  d.mkdir(mode=0o700)
+ if not d.is_dir() or d.stat().st_uid!=os.getuid() or d.stat().st_mode & 0o022:sys.exit('镜像目录权限异常')
+if sys.argv[2]=='new' and any(p.iterdir()):sys.exit('远端目录非空，已停止')
+"""
+
+
 def prepare_remote(root, cage, entry):
     prep = (
         "sudo -n python3 -c "
@@ -111,6 +119,17 @@ def prepare_remote(root, cage, entry):
         + " "
         + ("resume" if entry else "new")
     )
+    if settings.PROFILE.get("mode", "cage") != "cage":
+        prep = shlex.join(
+            [
+                "python3",
+                "-I",
+                "-c",
+                USER_PREP,
+                servers.mirror_path(settings.PROFILE, root),
+                "resume" if entry else "new",
+            ]
+        )
     sp.run(
         SSH + ["-T", settings.HOST, cage(prep)],
         stdin=sp.DEVNULL,
@@ -124,6 +143,20 @@ def run(root, command, tty, cage, spawn=sp.Popen):
     os.umask(0o077)
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
     name = "cage-" + hashlib.sha256(os.fsencode(root)).hexdigest()[:20]
+    # Serialize first registration even when two launchers see different defaults.
+    owners = servers.BASE.parent / "claude-remote-bridge" / "bindings"
+    owners.mkdir(mode=0o700, parents=True, exist_ok=True)
+    binding = (owners / name).open("a+")
+    fcntl.flock(binding, fcntl.LOCK_EX)
+    binding.seek(0)
+    owner = binding.read()
+    if (owner and owner != settings.SERVER_ID) or any(
+        path != DATA and (path / (name + ".ready")).exists()
+        for path in [servers.BASE, *(owners.parent / "sync").glob("*")]
+    ):
+        raise RuntimeError(
+            "此工作区已绑定其他主机，请切回原主机或使用另一个 Git 工作树。"
+        )
     lock = open(DATA / (name + ".lock"), "a")
     gate = open(DATA / (name + ".gate"), "a")
     fcntl.flock(gate, fcntl.LOCK_EX)
@@ -134,8 +167,11 @@ def run(root, command, tty, cage, spawn=sp.Popen):
         raise RuntimeError("同步会话未登记，请检查 " + name)
     if not entry and marker.exists():
         raise RuntimeError("同步历史丢失，已停止以保护本机文件")
+    destination = servers.mirror_path(settings.PROFILE, root)
     if entry and (
-        entry["alpha"]["path"] != str(root) or entry["beta"]["path"] != str(root)
+        entry["alpha"]["path"] != str(root)
+        or entry["beta"]["path"] != destination
+        or entry["beta"].get("host") != settings.ENDPOINT
     ):
         raise RuntimeError("目录不匹配")
     if not entry or entry["paused"]:
@@ -177,11 +213,15 @@ def run(root, command, tty, cage, spawn=sp.Popen):
             "--watch-polling-interval=2",
             *["--ignore=" + p for p in ignores],
             str(root),
-            "cage-sync:" + str(root),
+            settings.ENDPOINT + ":" + destination,
         )
         marker.touch()
     elif entry["paused"]:
         sync("resume", name)
+    if not owner:
+        binding.write(settings.SERVER_ID)
+        binding.flush()
+    binding.close()
     try:
         verify(name)
         fcntl.flock(gate, fcntl.LOCK_UN)
