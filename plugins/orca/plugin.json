@@ -1,0 +1,6 @@
+{
+  "kind": "mcp",
+  "server": "mac-orca",
+  "prefix": "agent",
+  "requiresWorktree": true
+}

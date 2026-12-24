@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+import json
+import os
+import runpy
+import shlex
+import subprocess as sp
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import mirror
+
+import gateway
+from runtime import settings
+
+if not {"claude-gcp", "mirror"} <= gateway.ACTIVE.keys():
+    sys.exit("Claude 桥接或同步插件已关闭")
+lib = Path(__file__).resolve().parent
+old = runpy.run_path(str(lib / "remote.py"))
+
+
+def chat_defaults(args):
+    flags = {arg.partition("=")[0] for arg in args}
+    defaults = []
+    if (
+        "--model" not in flags
+        and not os.getenv("ANTHROPIC_MODEL")
+        and not flags.intersection({"--resume", "--continue", "-r", "-c"})
+    ):
+        defaults.append("--model=claude-opus-5-6")
+    if "--effort" not in flags and not os.getenv("CLAUDE_CODE_EFFORT_LEVEL"):
+        defaults.append("--effort=high")
+    return defaults + args
+
+
+def launch(args):
+    settings.require_remote()
+    if args == ["--sync-status"]:
+        print(mirror.sync("list"))
+        for report in mirror.DATA.glob("*.issues"):
+            print(report.read_text())
+        return 0
+    if args in (["--version"], ["--help"], ["-v"], ["-h"]) or args[:1] in (
+        ["auth"],
+        ["doctor"],
+        ["update"],
+        ["install"],
+        ["setup-token"],
+    ):
+        return old["main"]()
+    cwd = Path.cwd().resolve()
+    project = next((d for d in [cwd, *cwd.parents] if (d / ".git").exists()), None)
+    import signal
+
+    import relay
+
+    native = "stream-json" in args and bool(os.getenv("ORCA_AGENT_SESSION_ID"))
+    configs = {}
+    if native:
+        clean = []
+        it = iter(args)
+        for a in it:
+            if a.split("=")[0] == "--mcp-config":
+                raw = a.split("=", 1)[1] if "=" in a else next(it)
+                data = json.loads(
+                    raw if raw.lstrip().startswith("{") else Path(raw).read_text()
+                )
+                configs.update(data["mcpServers"])
+            else:
+                clean.append(a)
+        args = chat_defaults(clean)
+    if project is None:
+        if cwd != Path.home():
+            raise RuntimeError("请从单个 Git 工作区打开 Claude Chat。")
+        if not native:
+            return old["main"]()
+    elif (
+        not old["is_safe_mount_dir"](project)
+        or not project.is_relative_to(Path.home())
+        or len(project.relative_to(Path.home()).parts) < 2
+    ):
+        raise RuntimeError("仅支持 Mac 主目录下的独立项目，如 ~/projects/repo")
+    if project and (
+        project.parts[3].startswith(".") or any(c in str(project) for c in "\n\r:")
+    ):
+        raise RuntimeError("不支持该路径")
+    if project and (old["mount_state_dir"](project) / "keeper.pid").exists():
+        raise RuntimeError(
+            "旧 SSHFS 会话仍在运行，请先关闭该项目旧 Claude 会话，等待约 90 秒。"
+        )
+    if (
+        not native
+        and os.getenv("ORCA_MCP_TOKEN")
+        and any(x.split("=")[0] == "--mcp-config" for x in args)
+    ):
+        raise RuntimeError("仅支持通过 Orca 原生 Claude Chat 转发托管 MCP")
+    args = old["rewrite_args"](args, [project] if project else [])
+    env = [
+        k + "=" + os.environ[k]
+        for k in sorted(old["FORWARD_ENV_KEYS"])
+        if os.environ.get(k)
+    ]
+    prefix = ["python3", "-I", "-c", relay.GUEST.read_text()] if native else []
+    cmd = (
+        "cd "
+        + shlex.quote(str(cwd) if project else old["CAGE_WORKDIR"])
+        + " && exec "
+        + shlex.join(["env", *env, *prefix, old["REMOTE_CLAUDE"], *args])
+    )
+    tty = sys.stdin.isatty() and sys.stdout.isatty()
+    cage = old["cage_remote_cmd"]
+    spawn = (
+        (lambda command: relay.spawn(command, configs, project)) if native else sp.Popen
+    )
+    if not project:
+        proc = spawn(mirror.SSH + ["-T", settings.HOST, cage(cmd)])
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, lambda n, f: proc.send_signal(n))
+        return proc.wait()
+    return mirror.run(project, cage(cmd, tty), tty, cage, spawn)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(launch(sys.argv[1:]))
+    except Exception as e:
+        print(
+            "Claude GCP 同步失败：",
+            str(e) if isinstance(e, RuntimeError) else type(e).__name__,
+            file=sys.stderr,
+        )
+        sys.exit(1)

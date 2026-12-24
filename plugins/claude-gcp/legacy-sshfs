@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Run remote Cage Claude against one local directory, over SSH stdio."""
+
+import shlex
+import signal
+import subprocess as sp
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+
+SSH = [
+    "/usr/bin/ssh",
+    "-oBatchMode=yes",
+    "-oConnectTimeout=10",
+    "-oServerAliveInterval=15",
+    "-oServerAliveCountMax=3",
+]
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from runtime import settings  # noqa: E402
+
+settings.require_remote()
+CAGE = settings.CAGE_BIN + " run "
+PROFILE = """(version 1)(deny default)(import "dyld-support.sb")
+(allow process-exec sysctl-read mach-lookup file-read-metadata)
+(allow file-read* file-write* (literal "/dev/null") (subpath (param "ROOT")))
+(deny file-write* (subpath (param "GIT")))"""
+
+
+def run(root, test):
+    root = root.resolve()
+    mount = "/tmp/orca-" + uuid.uuid4().hex
+    setup = f"""set -eu
+umask 077
+mkdir {mount}
+trap 'fusermount3 -u {mount} 2>/dev/null || true; rmdir {mount} 2>/dev/null || true' EXIT
+sshfs -f -o passive,idmap=user,dir_cache=no,attr_timeout=0,entry_timeout=0 :. {mount}"""
+    srv = sp.Popen(
+        [
+            "/usr/bin/sandbox-exec",
+            "-D",
+            "ROOT=" + str(root),
+            "-D",
+            "GIT=" + str(root / ".git"),
+            "-p",
+            PROFILE,
+            "/usr/libexec/sftp-server",
+            "-e",
+            "-P",
+            "hardlink,symlink",
+        ],
+        cwd=root,
+        stdin=sp.PIPE,
+        stdout=sp.PIPE,
+        start_new_session=True,
+    )
+    tunnel = None
+    try:
+        tunnel = sp.Popen(
+            SSH + ["-T", settings.HOST, CAGE + "sh -c " + shlex.quote(setup)],
+            stdin=srv.stdout,
+            stdout=srv.stdin,
+            stderr=sp.DEVNULL,
+            start_new_session=True,
+        )
+        srv.stdout.close()
+        srv.stdin.close()
+        check = f"""set -eu
+for i in $(seq 1 80); do mountpoint -q {mount} && break; sleep .2; done
+mountpoint -q {mount} || exit 72
+cd {mount}
+ls -d . >/dev/null
+"""
+        if test:
+            check += """test "$(cat input)" = check
+if cat outside >/dev/null 2>&1; then exit 74; fi
+if (echo bad > .git/config) 2>/dev/null; then exit 75; fi
+printf success > draft
+mv draft result
+"""
+        interactive = sys.stdin.isatty()
+        if interactive:
+            check += "test -t 0; test -t 1; "
+            if test:
+                check += "tty; stty size; "
+        check += "claude --version" if test else "exec claude"
+        cmd = CAGE + ("--tty " if interactive else "") + "sh -c " + shlex.quote(check)
+        return sp.call(
+            SSH + ["-tt" if interactive else "-T", settings.HOST, cmd],
+            timeout=45 if test else None,
+        )
+    finally:
+        for p in [srv, tunnel]:
+            if p is None:
+                continue
+            if p is srv:
+                p.terminate()
+            try:
+                p.wait(timeout=4)
+            except sp.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    if sys.argv[1:] == ["--check"]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "project"
+            root.mkdir()
+            (root / ".git").mkdir()
+            (root / "input").write_text("check")
+            (root.parent / "private").write_text("hidden")
+            (root / "outside").symlink_to(root.parent / "private")
+            status = run(root, True)
+            if status or (root / "result").read_text() != "success":
+                sys.exit(status or 1)
+            print("临时项目读写及隔离验证通过")
+    elif len(sys.argv) == 1 and sys.stdin.isatty():
+        root = Path.cwd()
+        if root in [Path.home(), Path("/")] or not (root / ".git").exists():
+            sys.exit("请在单个 Git 项目的根目录运行，不能共享主目录。")
+        print(
+            f"将向 remote Cage 共享 {root}，含隐藏文件和 .env，.git 只读。远端写入立即生效。"
+        )
+        if input("确认共享？[y/N] ").lower() == "y":
+            sys.exit(run(root, False))
+    else:
+        sys.exit("在 Orca 本机项目终端运行 claude-gcp，或用 claude-gcp --check 自检。")

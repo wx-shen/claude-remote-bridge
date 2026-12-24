@@ -1,0 +1,6 @@
+{
+  "kind": "mcp",
+  "server": "mac-check",
+  "prefix": "check",
+  "requiresWorktree": true
+}

@@ -1,0 +1,10 @@
+{
+  "name": "claude-remote-bridge",
+  "private": true,
+  "version": "0.2.0",
+  "scripts": {
+    "build": "cargo build --release --locked",
+    "start": "./bin/claude-remote-bridge",
+    "test": "make test"
+  }
+}

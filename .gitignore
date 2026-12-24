@@ -1,0 +1,11 @@
+/bin/local-mcp
+/local-mcp
+target/
+.ruff_cache/
+plugins/mirror/mutagen
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.env*
+.DS_Store

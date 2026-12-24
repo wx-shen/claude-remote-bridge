@@ -1,0 +1,323 @@
+import json
+import os
+import subprocess as sp
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ["CRB_BUILTINS_ONLY"] = "1"
+import gateway  # noqa: E402
+from runtime import policy  # noqa: E402
+
+checks = gateway.load("checks")
+git = gateway.load("git")
+orca = gateway.load("orca")
+
+
+def uid(i):
+    return "00000000-0000-4000-8000-%012d" % i
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        sp.run(["/usr/bin/git", "init", "-q"], cwd=self.root, check=True)
+        with patch.dict(
+            os.environ, ORCA_AGENT_SESSION_ID=uid(1), ORCA_CLI_COMMAND="/usr/bin/true"
+        ):
+            self.agent = orca.Dispatch(self.root)
+        self.calls = []
+        self.agent.run = self.cli
+
+    def cli(self, op, *args):
+        self.calls.append((op, args))
+        if op == "list":
+            return {
+                "agents": [
+                    dict(
+                        orcaSessionId=uid(i),
+                        kind="chat",
+                        agent=agent,
+                        worktreeId="repo::"
+                        + str(self.root)
+                        + ("/other" if i == 3 else ""),
+                    )
+                    for i, agent in enumerate(
+                        ["claude", "codex", "opencode", "claude"], 1
+                    )
+                ]
+            }
+        if op == "installed":
+            return {"agents": [{"id": "codex"}]}
+        if op == "send":
+            return {
+                "receipt": dict(
+                    orcaSessionId=uid(2),
+                    requestId=uid(5),
+                    kind="chat",
+                    delivery="admitted_submitted",
+                )
+            }
+        if op == "launch":
+            return {
+                "outcome": dict(
+                    kind="structured",
+                    sessionId=uid(2),
+                    handle="structured-agent-session-" + uid(2),
+                ),
+                "receipt": dict(
+                    mode="structured",
+                    preferred="structured",
+                    reason="explicit",
+                    detail="opened chat",
+                ),
+                "prompt": dict(
+                    delivery="submit",
+                    outcome="journaled",
+                    messageId=uid(6),
+                ),
+            }
+        if op == "wait":
+            return dict(orcaSessionId=uid(2), status="done", outcome="success")
+        if op == "read":
+            return {"entries": [dict(role="assistant", text="token=hidden")]}
+        self.fail(op)
+
+    def test_boundaries(self):
+        call = self.agent.invoke
+        self.assertEqual([x["sessionId"] for x in call("list", {})], [uid(2)])
+        for i in (1, 3, 4):
+            with self.assertRaises(ValueError):
+                call("send", dict(sessionId=uid(i), prompt="test"))
+        for name, args in [
+            ("launch", dict(agent="codex", prompt="x", cwd="/")),
+            ("wait", dict(requestId=uid(5))),
+            ("list", dict(env="remote")),
+        ]:
+            with self.assertRaises(ValueError):
+                call(name, args)
+        with patch.object(policy, "confirm", return_value=False):
+            with self.assertRaises(ValueError):
+                call("launch", dict(agent="codex", prompt="x"))
+            with self.assertRaises(ValueError):
+                call("read", dict(sessionId=uid(2)))
+        self.assertFalse(any(c[0] in ("send", "launch", "read") for c in self.calls))
+        self.agent.source = uid(2)
+        with self.assertRaises(ValueError):
+            call("list", {})
+
+    def test_send_modes(self):
+        schemas = {t["name"]: t["inputSchema"] for t in orca.tools()}
+        self.assertEqual(schemas["send"]["properties"]["mode"]["default"], "queue")
+        self.assertNotIn("mode", schemas["send"]["required"])
+        self.assertNotIn("mode", schemas["launch"]["properties"])
+        with patch.object(policy, "confirm", return_value=True) as confirm:
+            for mode in (None, "queue", "steer"):
+                args = dict(sessionId=uid(2), prompt="--now")
+                if mode:
+                    args["mode"] = mode
+                result = self.agent.invoke("send", args)
+                self.assertEqual(result["requestedMode"], mode or "queue")
+                self.assertEqual(result["delivery"], "admitted_submitted")
+                op, (target, text, *flags) = self.calls[-1]
+                self.assertEqual((op, target), ("send", uid(2)))
+                self.assertEqual(flags, ["--now"] if mode == "steer" else [])
+                self.assertEqual("单次委派" in text, mode != "steer")
+                self.assertIn(text, confirm.call_args.args[0])
+                self.assertIn(mode or "queue", confirm.call_args.args[0])
+
+    def test_rejected_modes(self):
+        send = dict(sessionId=uid(2), prompt="补充")
+        with patch.object(policy, "confirm", return_value=False) as confirm:
+            for mode in ("--now", "immediate", None, True, []):
+                with self.assertRaises(ValueError):
+                    self.agent.invoke("send", dict(send, mode=mode))
+            with self.assertRaises(ValueError):
+                self.agent.invoke(
+                    "launch", dict(agent="codex", prompt="任务", mode="steer")
+                )
+            confirm.assert_not_called()
+            with self.assertRaises(ValueError):
+                self.agent.invoke("send", dict(send, mode="steer"))
+            confirm.assert_called_once()
+        self.assertFalse(any(op == "send" for op, _ in self.calls))
+
+    def test_receipts(self):
+        with patch.object(policy, "confirm", return_value=True):
+            send_res = self.agent.invoke(
+                "send", dict(sessionId=uid(2), prompt="--environment x")
+            )
+            self.assertEqual(
+                self.agent.invoke("wait", dict(requestId=send_res["requestId"]))[
+                    "outcome"
+                ],
+                "success",
+            )
+            self.assertNotIn(
+                "hidden",
+                self.agent.invoke("read", dict(sessionId=uid(2)))["latestAssistant"],
+            )
+        with patch.object(policy, "confirm", return_value=True):
+            launch_res = self.agent.invoke(
+                "launch", dict(agent="codex", prompt="--environment x")
+            )
+        self.assertEqual(
+            launch_res,
+            dict(sessionId=uid(2), delivery="journaled", messageId=uid(6)),
+        )
+        with patch.object(policy, "confirm", return_value=False):
+            self.assertNotIn(
+                "hidden",
+                self.agent.invoke("read", dict(sessionId=uid(2)))["latestAssistant"],
+            )
+        self.assertEqual(sum(c[0] in ("send", "launch") for c in self.calls), 2)
+
+    def test_limits(self):
+        repo = git.Repo(self.root)
+        for path in (".env", "../file", ".git/config"):
+            with self.assertRaises(ValueError):
+                repo.query("diff", dict(path=path))
+        check = checks.Checks(self.root)
+        (self.root / "package.json").write_text("{}")
+        (self.root / "out").symlink_to("/tmp")
+        for args in [
+            dict(package=".."),
+            dict(package="out"),
+            dict(command="rm"),
+            dict(file="--help"),
+        ]:
+            with self.assertRaises(ValueError):
+                check.prepare("test", args)
+        bin = self.root / "node_modules/.bin/vitest"
+        bin.parent.mkdir(parents=True)
+        bin.write_text('#!/bin/sh\necho "$1"\nexit 7\n')
+        bin.chmod(0o700)
+        with patch.object(policy, "confirm", return_value=False):
+            with self.assertRaises(ValueError):
+                check.invoke("test", {})
+        with patch.object(policy, "confirm", return_value=True):
+            check.invoke("test", {})
+        self.assertTrue(check.lock.acquire(timeout=5))
+        self.assertEqual(
+            check.state, dict(status="finished", exitCode=7, output="run\n")
+        )
+
+    def test_plugin_isolation(self):
+        with patch.dict(
+            gateway.ACTIVE, {"checks": gateway.ACTIVE["checks"]}, clear=True
+        ):
+            with patch.object(Path, "cwd", return_value=self.root):
+                services = gateway.adapters(self.root)
+                self.assertEqual(set(services), {"mac-check"})
+                self.assertFalse(gateway.adapters(self.root.parent))
+                tools = gateway.handle(services, dict(id=1, method="tools/list"))[
+                    "tools"
+                ]
+                self.assertEqual(
+                    {t["name"] for t in tools},
+                    {"check_test", "check_typecheck", "check_build", "check_result"},
+                )
+
+    def test_duplicate_plugin(self):
+        for name in ("one", "two"):
+            d = self.root / name
+            d.mkdir()
+            (d / "plugin.json").write_text(
+                json.dumps(dict(kind="relay", server="duplicate"))
+            )
+        with self.assertRaises(ValueError):
+            gateway.discover(self.root)
+
+    def test_bridge(self):
+        import runpy
+
+        bridge = runpy.run_path(str(gateway.ROOT / "plugins/claude-gcp/bridge"))
+        self.assertIn("--model=claude-opus-5-6", bridge["chat_defaults"]([]))
+        self.assertFalse(
+            any(
+                x.startswith("--model")
+                for x in bridge["chat_defaults"](["--resume=abc"])
+            )
+        )
+        import relay
+
+        request = {
+            "type": "control_request",
+            "request": {
+                "mcpServers": {
+                    "magicpath": {
+                        "type": "http",
+                        "url": "https://example.invalid/",
+                    },
+                    "context7": {
+                        "type": "http",
+                        "url": "http://127.0.0.1:4321/",
+                        "headers": {"Authorization": "Bearer ${ORCA_MCP_TOKEN}"},
+                    },
+                }
+            },
+        }
+        targets = {}
+        with patch.dict(os.environ, ORCA_MCP_TOKEN="private-test-token"):
+            relay.configure(request, targets, {})
+        self.assertEqual(
+            request["request"]["mcpServers"],
+            {"context7": {"type": "mac-relay"}},
+        )
+        self.assertNotIn("private-test-token", json.dumps(request))
+
+    def test_stdio(self):
+        proc = sp.Popen(
+            [str(Path(__file__).resolve().parent / "claude-remote-bridge")],
+            cwd=self.root,
+            text=True,
+            stdin=sp.PIPE,
+            stdout=sp.PIPE,
+            env={k: v for k, v in os.environ.items() if not k.startswith("ORCA_")},
+        )
+
+        def rpc(method, params):
+            print(
+                json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)),
+                file=proc.stdin,
+                flush=True,
+            )
+            return json.loads(proc.stdout.readline())["result"]
+
+        try:
+            rpc(
+                "initialize",
+                dict(
+                    protocolVersion="2025-06-18",
+                    capabilities={},
+                    clientInfo=dict(name="test", version="1"),
+                ),
+            )
+            print(
+                '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+                file=proc.stdin,
+                flush=True,
+            )
+            names = [t["name"] for t in rpc("tools/list", {})["tools"]]
+            self.assertEqual(len(names), 11)
+            self.assertNotIn("agent_launch", names)
+            for tool in ("git_status", "check_result"):
+                self.assertFalse(
+                    rpc("tools/call", dict(name=tool, arguments={}))["isError"]
+                )
+            self.assertTrue(
+                rpc("tools/call", dict(name="agent_launch", arguments={}))["isError"]
+            )
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=5)
+            proc.stdout.close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
