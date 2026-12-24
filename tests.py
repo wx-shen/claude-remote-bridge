@@ -34,6 +34,80 @@ class Tests(unittest.TestCase):
         self.calls = []
         self.agent.run = self.cli
 
+    def test_quota_events(self):
+        usage = gateway.usage_plugin(gateway.ACTIVE)
+        self.assertIsNone(gateway.usage_plugin({}))
+        with (
+            patch.object(usage, "CACHE", self.root),
+            patch.object(usage.time, "time", return_value=1800000000),
+        ):
+
+            def emit(value, reset=1800001000):
+                info = dict(
+                    rateLimitType="five_hour", utilization=value, resetsAt=reset
+                )
+                usage.observe(
+                    json.dumps(
+                        dict(
+                            type="rate_limit_event",
+                            rate_limit_info=info,
+                            secret="never-store",
+                        )
+                    ).encode()
+                )
+
+            for value in (None, True, -1, 2, "0.5"):
+                emit(value)
+            self.assertEqual(usage.read(), {})
+            emit(0.32)
+            emit(0.12)
+            emit(0.9, 1800000100)
+            usage.store({"five_hour": usage.row(96, 1800001000, 1799999999)})
+            self.assertEqual(
+                usage.read(),
+                {"five_hour": dict(used=32, reset=1800001000, at=1800000000)},
+            )
+            emit(1, None)
+            self.assertEqual(usage.read()["five_hour"]["used"], 100)
+            self.assertEqual(usage.read()["five_hour"]["reset"], 1800001000)
+            self.assertNotIn("never-store", usage.cache_path().read_text())
+            self.assertEqual(usage.cache_path().stat().st_mode & 0o777, 0o600)
+
+    def test_quota_cache(self):
+        usage = gateway.usage_plugin(gateway.ACTIVE)
+        cache = dict(
+            accountUuid="demo",
+            fetchedAtMs=1798101033739,
+            utilization={
+                "seven_day": dict(utilization=42, resets_at="2026-12-26T01:00:00+00:00")
+            },
+        )
+
+        def remote(*args, **kwargs):
+            return sp.run(
+                [sys.executable, "-I", "-c", usage.READ_CACHE],
+                env={"HOME": str(self.root)},
+                capture_output=True,
+                check=True,
+            ).stdout
+
+        with (
+            patch.object(usage, "CACHE", self.root),
+            patch.object(usage.settings, "require_remote"),
+            patch.object(sp, "check_output", remote),
+            patch.object(usage.time, "time", return_value=1798110000),
+        ):
+            for account in (None, "other", "demo"):
+                cfg = dict(
+                    oauthAccount=dict(accountUuid=account), cachedUsageUtilization=cache
+                )
+                (self.root / ".claude.json").write_text(json.dumps(cfg))
+                self.assertEqual(usage.fetch(), account == "demo")
+            self.assertEqual(
+                usage.read(),
+                {"seven_day": dict(used=42, reset=1798246800, at=1798101033)},
+            )
+
     def cli(self, op, *args):
         self.calls.append((op, args))
         if op == "list":

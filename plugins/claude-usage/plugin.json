@@ -1,0 +1,4 @@
+{
+  "kind": "bridge",
+  "entry": "plugin.py"
+}

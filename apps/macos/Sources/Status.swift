@@ -38,6 +38,7 @@ struct Check: Decodable, Identifiable {
 }
 
 struct Snapshot: Decodable {
+  let quota: Quota?
   let host: String
   let warning: String?
   let workspaces: [Workspace]
@@ -70,6 +71,23 @@ enum Reader {
 
 @MainActor final class Monitor: ObservableObject {
   @Published var data: Snapshot?
+  @Published var fetchingQuota = false
+  @Published var quotaError: String?
+  @Published var now = Date()
+  private var pendingRefresh = false
+
+  func fetchQuota() {
+    guard !fetchingQuota else { return }
+    fetchingQuota = true
+    quotaError = nil
+    Task {
+      defer { fetchingQuota = false }
+      do {
+        _ = try await Reader.manage(Request(action: "quota"), as: String.self)
+        if refreshing { pendingRefresh = true } else { refresh() }
+      } catch { quotaError = error.localizedDescription }
+    }
+  }
   @Published var message: String?
   @Published var refreshing = false
   @Published var updated: Date?
@@ -80,7 +98,9 @@ enum Reader {
     refresh()
     timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
       Task { @MainActor in
-        guard let self, self.interval > 0,
+        guard let self else { return }
+        if self.data?.quota != nil { self.now = Date() }
+        guard self.interval > 0,
           Date().timeIntervalSince(self.updated ?? .distantPast) >= Double(self.interval) - 1
         else { return }
         self.refresh()
@@ -94,7 +114,12 @@ enum Reader {
       defer {
         recovery.observe(data)
         refreshing = false
-        updated = Date()
+        now = Date()
+        updated = now
+        if pendingRefresh {
+          pendingRefresh = false
+          refresh()
+        }
       }
       do {
         data = try await StatusChannel.shared.read("status", as: Snapshot.self)

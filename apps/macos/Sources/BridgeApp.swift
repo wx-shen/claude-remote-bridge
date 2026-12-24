@@ -2,6 +2,7 @@ import SwiftUI
 
 @main struct BridgeApp: App {
   @StateObject private var monitor = Monitor()
+  @AppStorage("pinQuota") private var pinQuota = false
   var body: some Scene {
     Window("Claude Remote Bridge", id: "dashboard") {
       Dashboard().environmentObject(monitor)
@@ -15,12 +16,14 @@ import SwiftUI
     MenuBarExtra {
       Tray().environmentObject(monitor)
     } label: {
-      Image(
-        systemName: monitor.message != nil || monitor.data?.warning != nil
-          || (monitor.data?.problems ?? 0) > 0
-          ? "exclamationmark.icloud" : "arrow.left.arrow.right.circle"
-      )
-      .accessibilityLabel("Claude Remote Bridge")
+      let warning =
+        monitor.message != nil || monitor.data?.warning != nil || (monitor.data?.problems ?? 0) > 0
+      if pinQuota, let label = monitor.data?.quota?.label(monitor.now) {
+        Text((warning ? "⚠︎ " : "") + label)
+      } else {
+        Image(systemName: warning ? "exclamationmark.icloud" : "arrow.left.arrow.right.circle")
+          .accessibilityLabel("Claude Remote Bridge")
+      }
     }.menuBarExtraStyle(.window)
   }
 }
@@ -38,6 +41,11 @@ struct Tray: View {
       }
       if let s = monitor.data {
         Badge(text: s.summary, color: s.color)
+        if let quota = s.quota {
+          Divider()
+          QuotaPanel(quota: quota)
+          Divider()
+        }
         if !s.host.isEmpty { LabeledContent("配置主机", value: s.host) }
         LabeledContent("启用插件", value: "\(s.enabled) / \(s.plugins.count)")
         LabeledContent("环境检查", value: "\(s.passed) / \(s.checks.count)")

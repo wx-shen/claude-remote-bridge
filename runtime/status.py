@@ -98,7 +98,11 @@ def snapshot(root, plugins, active):
                 OSError,
             ):
                 warning = "无法读取同步状态，请检查 Mutagen 和本机配置。"
+    import gateway
+
+    usage = gateway.usage_plugin(active) if host else None
     return dict(
+        quota=usage.read() if usage else None,
         host=host,
         warning=warning,
         workspaces=rows,

@@ -258,6 +258,15 @@ def perform(req):
     action = req["action"]
     name = req.get("name", "")
     options = dict(settings.OPTIONS)
+    if action == "quota":
+        import gateway
+
+        plugin = gateway.usage_plugin(gateway.ACTIVE)
+        if not plugin:
+            raise Refused("用量插件已停用。")
+        if not plugin.fetch():
+            raise Refused("远端没有可用的额度缓存。")
+        return "已读取远端缓存。"
     if action == "sessions":
         return activity.sessions()
     if action == "events":

@@ -92,14 +92,25 @@ PREFIXES = {v["server"]: v["prefix"] for v in ACTIVE.values() if v["kind"] == "m
 def load(name):
     if ACTIVE[name]["kind"] == "relay":
         raise ValueError("非 MCP 插件")
-    spec = importlib.util.spec_from_file_location(
-        "local_plugin_" + name,
-        ACTIVE[name]["directory"] / ACTIVE[name].get("entry", "plugin.py"),
+    return load_entry(
+        name, ACTIVE[name]["directory"] / ACTIVE[name].get("entry", "plugin.py")
     )
+
+
+@lru_cache(None)
+def load_entry(name, path):
+    spec = importlib.util.spec_from_file_location("local_plugin_" + name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def usage_plugin(active):
+    meta = active.get("claude-usage")
+    if meta and meta["directory"] == ROOT / "plugins/claude-usage":
+        return load_entry("claude-usage", meta["directory"] / "plugin.py")
+    return None
 
 
 def adapters(project):

@@ -304,6 +304,8 @@ def spawn(cmd, configs, project=None):
             )
         send(b"@" + json.dumps([key, status, data]).encode() + b"\n")
 
+    usage = gateway.usage_plugin(gateway.ACTIVE)
+
     def output():
         for line in proc.stdout:
             if line.startswith(b"@"):
@@ -311,6 +313,12 @@ def spawn(cmd, configs, project=None):
             else:
                 sys.stdout.buffer.write(line)
                 sys.stdout.buffer.flush()
+                if usage is not None:
+                    try:
+                        usage.observe(line)
+                    except Exception:
+                        # Optional telemetry must never interrupt Claude's output stream.
+                        pass
 
     def errors():
         for line in proc.stderr:

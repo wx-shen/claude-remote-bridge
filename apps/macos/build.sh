@@ -42,7 +42,7 @@ cat > "$app/Contents/Info.plist" <<EOF
 EOF
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
-CRB_BUILTINS_ONLY=1 "$app/Contents/Helpers/crb" status --json | /usr/bin/python3 -c 'import json,sys;assert len(json.load(sys.stdin)["plugins"])==9'
+CRB_BUILTINS_ONLY=1 "$app/Contents/Helpers/crb" status --json | /usr/bin/python3 -c 'import json,sys;assert len(json.load(sys.stdin)["plugins"])==10'
 replace_bundle() {
     local dest="$1" tmp
     if [[ -L "$dest" || ( -e "$dest" && $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$dest/Contents/Info.plist" 2>/dev/null) != 'io.github.wx-shen.ClaudeRemoteBridge' ) ]]; then

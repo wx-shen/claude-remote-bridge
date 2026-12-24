@@ -45,6 +45,7 @@ import UserNotifications
 }
 
 struct GeneralSettings: View {
+  @AppStorage("pinQuota") var pinQuota = false
   @AppStorage("autoReconnect") var reconnect = false
   @AppStorage("syncNotifications") var notifications = false
   @State private var login = SMAppService.mainApp.status
@@ -77,6 +78,7 @@ struct GeneralSettings: View {
                 } catch { message = "无法更改登录项，请检查应用签名和系统设置。" }
               }
             }))
+        Toggle("在菜单栏常驻显示剩余额度", isOn: $pinQuota)
         if login == .requiresApproval {
           Button("在系统设置中允许登录项") { SMAppService.openSystemSettingsLoginItems() }
         }
