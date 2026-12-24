@@ -48,7 +48,11 @@ def confirm(note, category="other"):
                 cwd=Path.home(),
                 capture_output=True,
                 timeout=45,
-                env={"HOME": str(Path.home()), "LANG": "en_US.UTF-8"},
+                env={
+                    "HOME": str(Path.home()),
+                    "LANG": "en_US.UTF-8",
+                    "CRB_CATEGORY": category,
+                },
             )
             allowed = result.returncode == 0 and result.stdout.strip() == b"allow"
         else:
