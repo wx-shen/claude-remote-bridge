@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' ../../Cargo.toml)
 if [[ ${CRB_RELEASE_BUILD:-0} == 1 ]]; then
-    swift build -c release -Xswiftc -file-prefix-map -Xswiftc "$PWD=/source" -Xswiftc -debug-prefix-map -Xswiftc "$PWD=/source"
+    swift build -c release -Xswiftc -file-prefix-map -Xswiftc "$PWD=/source" -Xswiftc -gnone
 else
     swift build -c release
 fi

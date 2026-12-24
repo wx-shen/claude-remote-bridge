@@ -39,7 +39,18 @@ for path in stage.rglob('*'):
 PY
 # Verify the exact layout that will be delivered, outside the source directory.
 file="$name.tar.gz"
-tar -czf "dist/$file" -C "$work" "$name"
+/usr/bin/python3 - "$stage" "dist/$file" <<'PY'
+import sys, tarfile
+from pathlib import Path
+stage=Path(sys.argv[1])
+def clean(entry):
+    entry.uid=entry.gid=entry.mtime=0
+    entry.uname=entry.gname=''
+    entry.pax_headers.clear()
+    return entry
+with tarfile.open(sys.argv[2], 'w:gz') as archive:
+    archive.add(stage, arcname=stage.name, filter=clean)
+PY
 mkdir "$work/verify"
 tar -xzf "dist/$file" -C "$work/verify"
 export HOME="$work/home"
