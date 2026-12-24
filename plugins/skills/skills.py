@@ -23,7 +23,11 @@ def bundle(services):
     docs = {}
     if "mac-orca" in services:
         docs["orca-agent-dispatch/SKILL.md"] = (plugins / "orca/SKILL.md").read_text()
+    from runtime.settings import OPTIONS
+
     for name in NAMES:
+        if name in OPTIONS.get("disabledSkills", []):
+            continue
         src = (ROOT / name).resolve()
         if not (src / "SKILL.md").is_file():
             continue

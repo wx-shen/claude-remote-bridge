@@ -125,13 +125,17 @@ fn main() -> io::Result<()> {
     }
     match rest.first().and_then(|x| x.to_str()) {
         None | Some("serve") => serve(root),
+        Some("status") if rest.len() == 2 && rest[1] == "--json" => {
+            Err(python(&root.join("gateway.py")).args(rest).exec())
+        }
+        Some("manage") if rest.len() == 1 => Err(python(&root.join("runtime/manage.py")).exec()),
         Some("plugins" | "doctor") => Err(python(&root.join("gateway.py")).args(rest).exec()),
         Some("--version") => {
             println!("claude-remote-bridge {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Some("--help" | "-h") => {
-            println!("claude-remote-bridge (crb) [serve | plugins | doctor | sync status | claude-gcp ...]");
+            println!("claude-remote-bridge (crb) [serve | plugins | doctor | status --json | sync status | claude-gcp ...]");
             Ok(())
         }
         _ => Err(io::Error::other("未知命令，请用 --help 查看")),

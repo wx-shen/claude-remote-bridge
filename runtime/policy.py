@@ -1,4 +1,8 @@
+import json
+import os
+from pathlib import Path
 import re
+from runtime import activity
 import subprocess as sp
 from runtime import settings
 
@@ -11,9 +15,56 @@ SENSITIVE = re.compile(
 )
 
 
-def confirm(note):
-    if len(note) > 1500:
+HELPER = (
+    Path.home()
+    / "Applications/Claude Remote Bridge.app/Contents/Helpers/BridgeApproval"
+)
+
+
+def confirm(note, category="other"):
+    if category not in ("checks", "dispatch", "other") or not note or len(note) > 1500:
         return False
+    allowed = False
+    reason = "denied"
+    try:
+        cfg = settings.CONFIG
+        if cfg.exists():
+            if (
+                cfg.is_symlink()
+                or cfg.stat().st_uid != os.getuid()
+                or cfg.stat().st_mode & 0o022
+            ):
+                return False
+            if category in json.loads(cfg.read_text()).get("blockedApprovals", []):
+                reason = "blocked"
+                return False
+        if HELPER.exists():
+            if (
+                HELPER.is_symlink()
+                or HELPER.stat().st_uid != os.getuid()
+                or HELPER.stat().st_mode & 0o022
+            ):
+                return False
+            result = sp.run(
+                [str(HELPER)],
+                input=note.encode(),
+                cwd=Path.home(),
+                capture_output=True,
+                timeout=45,
+                env={"HOME": str(Path.home()), "LANG": "en_US.UTF-8"},
+            )
+            allowed = result.returncode == 0 and result.stdout.strip() == b"allow"
+        else:
+            allowed = legacy_confirm(note)
+        return allowed
+    except (OSError, ValueError, AttributeError, TypeError, sp.SubprocessError):
+        reason = "error"
+        return False
+    finally:
+        activity.record("approval", category, "allowed" if allowed else reason)
+
+
+def legacy_confirm(note):
     script = """use framework "Foundation"
 use scripting additions
 set rawData to current application's NSFileHandle's fileHandleWithStandardInput()'s readDataToEndOfFile()

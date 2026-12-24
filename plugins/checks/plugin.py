@@ -143,7 +143,8 @@ class Checks:
         try:
             cwd, cmd = self.prepare(name, args)
             if not policy.confirm(
-                f"{cwd}\n执行 {' '.join(cmd)}？项目脚本可用你的 Mac 权限读写文件、访问网络，输出将返回给调用方。最长 5 分钟。"
+                f"{cwd}\n执行 {' '.join(cmd)}？项目脚本可用你的 Mac 权限读写文件、访问网络，输出将返回给调用方。最长 5 分钟。",
+                category="checks",
             ):
                 raise ValueError("本机未批准")
             if (cwd, cmd) != self.prepare(name, args):

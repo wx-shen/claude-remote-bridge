@@ -1,4 +1,13 @@
-.PHONY: build test lint install
+.PHONY: build test lint install app install-app release
+
+release:
+	bash scripts/release.sh
+
+app: build
+	bash apps/macos/build.sh
+
+install-app: install
+	bash apps/macos/build.sh install
 
 .DEFAULT_GOAL := build
 

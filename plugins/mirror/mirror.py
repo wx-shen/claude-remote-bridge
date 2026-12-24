@@ -98,6 +98,28 @@ def verify(name):
     report.unlink(missing_ok=True)
 
 
+def prepare_remote(root, cage, entry):
+    prep = (
+        "sudo -n python3 -c "
+        + shlex.quote(
+            PREP.replace("GUEST_NAME", repr(settings.GUEST)).replace(
+                "HOME_PREFIX", repr(str(Path.home()) + "/")
+            )
+        )
+        + " "
+        + shlex.quote(str(root))
+        + " "
+        + ("resume" if entry else "new")
+    )
+    sp.run(
+        SSH + ["-T", settings.HOST, cage(prep)],
+        stdin=sp.DEVNULL,
+        stdout=sp.DEVNULL,
+        timeout=25,
+        check=True,
+    )
+
+
 def run(root, command, tty, cage, spawn=sp.Popen):
     os.umask(0o077)
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -117,25 +139,7 @@ def run(root, command, tty, cage, spawn=sp.Popen):
     ):
         raise RuntimeError("目录不匹配")
     if not entry or entry["paused"]:
-        prep = (
-            "sudo -n python3 -c "
-            + shlex.quote(
-                PREP.replace("GUEST_NAME", repr(settings.GUEST)).replace(
-                    "HOME_PREFIX", repr(str(Path.home()) + "/")
-                )
-            )
-            + " "
-            + shlex.quote(str(root))
-            + " "
-            + ("resume" if entry else "new")
-        )
-        sp.run(
-            SSH + ["-T", settings.HOST, cage(prep)],
-            stdin=sp.DEVNULL,
-            stdout=sp.DEVNULL,
-            timeout=25,
-            check=True,
-        )
+        prepare_remote(root, cage, bool(entry))
     if not entry:
         ignores = list(IGNORE)
         excluded = (

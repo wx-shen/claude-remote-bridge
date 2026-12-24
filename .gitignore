@@ -1,6 +1,9 @@
 /bin/local-mcp
 /local-mcp
 target/
+.build/
+.swiftpm/
+*.xcuserstate
 .ruff_cache/
 plugins/mirror/mutagen
 node_modules/

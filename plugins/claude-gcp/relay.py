@@ -9,6 +9,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import gateway
+import time
+from runtime import activity
 
 LOG = Path.home() / ".cache/claude-gcp-bridge/mcp-status.log"
 
@@ -198,6 +200,7 @@ def spawn(cmd, configs, project=None):
     initial = {"type": "control_request", "request": {"mcpServers": configs}}
     configure(initial, targets, services)
     log("start", len(configs))
+    activity.record("bridge", "ssh", "starting")
     proc = sp.Popen(
         cmd,
         stdin=sp.PIPE,
@@ -222,6 +225,9 @@ def spawn(cmd, configs, project=None):
         fragment = spec["directory"] / "prompt.md"
         if fragment.is_file():
             prompt += "\n\n" + fragment.read_text().strip()
+    extra_prompt = gateway.OPTIONS.get("extraPrompt", "").strip()
+    if extra_prompt:
+        prompt += "\n\n" + extra_prompt
     send(
         json.dumps(
             [initial["request"]["mcpServers"], archive, extra, prompt],
@@ -244,6 +250,7 @@ def spawn(cmd, configs, project=None):
 
     def relay(line):
         key, name, obj = json.loads(line[1:])
+        started = time.monotonic()
         try:
             if name in services:
                 status, data = services[name].rpc(obj)
@@ -253,6 +260,48 @@ def spawn(cmd, configs, project=None):
         except Exception as e:
             log("http", type(e).__name__)
             status, data = 502, ""
+        if (
+            isinstance(obj, dict)
+            and obj.get("method") in ("tools/call", "tools/list", "initialize")
+            and name in {*services, *targets}
+        ):
+            action = obj["method"]
+            if name in services and action == "tools/call":
+                tool = (
+                    (obj.get("params") or {}).get("name")
+                    if isinstance(obj.get("params"), dict)
+                    else None
+                )
+                if tool in (
+                    "launch",
+                    "send",
+                    "read",
+                    "wait",
+                    "list",
+                    "installed",
+                    "show",
+                    "test",
+                    "typecheck",
+                    "build",
+                    "result",
+                    "diff",
+                    "status",
+                    "log",
+                    "blame",
+                    "branch",
+                    "tree",
+                ):
+                    action = tool
+            state = str(status)
+            try:
+                reply = json.loads(data)
+                if reply.get("error") or reply.get("result", {}).get("isError"):
+                    state = "rpc-error"
+            except (TypeError, ValueError, AttributeError):
+                pass
+            activity.record(
+                name, action, state, int((time.monotonic() - started) * 1000)
+            )
         send(b"@" + json.dumps([key, status, data]).encode() + b"\n")
 
     def output():
@@ -288,6 +337,7 @@ def spawn(cmd, configs, project=None):
         threads[0].join()
         threads[1].join()
         log("exit", rc)
+        activity.record("bridge", "exit", str(rc))
         return rc
 
     proc.wait = wait

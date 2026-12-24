@@ -197,7 +197,8 @@ class Dispatch:
         )
         task = prefix + "\n" + prompt
         if not policy.confirm(
-            f"{self.root}\n来源 {self.source}\n允许{action} → {dest} 并回传回复？目标可执行本机操作。\n\n{task}"
+            f"{self.root}\n来源 {self.source}\n允许{action} → {dest} 并回传回复？目标可执行本机操作。\n\n{task}",
+            category="dispatch",
         ):
             raise ValueError("本机未批准")
         current = self.sessions()

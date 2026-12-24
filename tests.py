@@ -271,6 +271,221 @@ class Tests(unittest.TestCase):
         )
         self.assertNotIn("private-test-token", json.dumps(request))
 
+    def test_local_controls(self):
+        env = dict(os.environ, HOME=str(self.root), CRB_BUILTINS_ONLY="0")
+        cli = gateway.ROOT / "bin/crb"
+
+        def action(operation, ok=True, **kwargs):
+            data = json.dumps(dict(action=operation, **kwargs)).encode()
+            out = json.loads(sp.check_output([cli, "manage"], input=data, env=env))
+            self.assertEqual(out["ok"], ok, out)
+            return out.get("result")
+
+        def status():
+            return json.loads(sp.check_output([cli, "status", "--json"], env=env))
+
+        cfg = self.root / ".config/claude-remote-bridge/config.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('{"preserve":true}')
+        host = dict(
+            sshHost="demo",
+            guestUser="tester",
+            cageBin="/bin/cage",
+            cageWorkdir="/home/test",
+            remoteClaude="/bin/claude",
+        )
+        action("saveHost", False, host=dict(host, sshHost="-oProxyCommand=xyz"))
+        action("plugin", name="git", enabled=False)
+        self.assertFalse(
+            next(p for p in status()["plugins"] if p["name"] == "git")["enabled"]
+        )
+        action("plugin", name="git", enabled=True)
+        action("skill", name="magicpath", enabled=False)
+        action("prompt", text="example text")
+        action("prompt", False, text="x" * 8001)
+        self.assertNotIn("example text", json.dumps(status()))
+        directory = self.root / "extensions"
+        folder = directory / "sample"
+        folder.mkdir(parents=True)
+        (folder / "plugin.json").write_text(
+            json.dumps(dict(kind="relay", server="sample"))
+        )
+        action("addDirectory", name=str(directory))
+        action("addDirectory", False, name=str(directory))
+        self.assertTrue(
+            any(x["name"] == "sample" and x["external"] for x in status()["plugins"])
+        )
+        action("removeDirectory", name=str(directory))
+        self.assertTrue(folder.exists())
+        action("repair", name="crb")
+        link = self.root / ".local/bin/crb"
+        self.assertTrue(link.is_symlink())
+        link.unlink()
+        link.write_text("keep")
+        action("repair", False, name="crb")
+        self.assertEqual(link.read_text(), "keep")
+        action("saveHost", host=host)
+        info = action("describe")
+        self.assertEqual(info["host"], host)
+        self.assertEqual(info["prompt"], "example text")
+        self.assertFalse(
+            next(x for x in info["skills"] if x["name"] == "magicpath")["enabled"]
+        )
+        self.assertTrue(json.loads(cfg.read_text())["preserve"])
+        self.assertEqual(cfg.stat().st_mode & 0o777, 0o600)
+        marker = self.root / ".local/share/claude-gcp-sync/example.ready"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        action("saveHost", False, host=dict(host, sshHost="other"))
+
+    def test_sync_controls(self):
+        import hashlib
+        from runtime import manage
+
+        root = self.root / "repos/work"
+        (root / ".git").mkdir(parents=True)
+        name = "cage-" + hashlib.sha256(os.fsencode(root)).hexdigest()[:20]
+        (self.root / (name + ".ready")).touch()
+        row = dict(
+            identifier="sync_test",
+            name=name,
+            alpha={"path": str(root)},
+            beta={"path": str(root), "host": "cage-sync"},
+            paused=False,
+        )
+
+        def sync(op, sid):
+            self.assertEqual(sid, "sync_test")
+            row["paused"] = op == "pause"
+
+        with (
+            patch.object(Path, "home", return_value=self.root),
+            patch.object(manage.settings, "require_remote"),
+            patch.object(manage.mirror, "DATA", self.root),
+            patch.object(manage.mirror, "sessions", return_value=[row]),
+            patch.object(manage.mirror, "verify") as verify,
+            patch.object(manage.mirror, "prepare_remote") as prepare,
+            patch.object(manage.mirror, "sync", side_effect=sync) as operation,
+        ):
+            manage.sync_action("flush", "sync_test")
+            operation.assert_not_called()
+            manage.sync_action("pause", "sync_test")
+            self.assertTrue(row["paused"])
+            with self.assertRaises(manage.Refused):
+                manage.sync_action("reconnect", "sync_test")
+            manage.sync_action("resume", "sync_test")
+            self.assertFalse(row["paused"])
+            prepare.assert_called_once()
+            self.assertEqual(verify.call_count, 3)
+            row["conflicts"] = ["example"]
+            with self.assertRaises(manage.Refused):
+                manage.sync_action("pause", "sync_test")
+            with self.assertRaises(manage.Refused):
+                manage.sync_action("reset", "sync_test")
+            self.assertEqual(operation.call_count, 2)
+
+    def test_reconnect_guards(self):
+        from runtime import manage
+
+        with (
+            patch.object(manage.settings, "require_remote"),
+            patch.object(manage.mirror, "sessions", return_value=[]),
+            patch.object(manage.mirror, "sync") as change,
+        ):
+            with self.assertRaises(manage.Refused):
+                manage.sync_action("reconnect", "sync_unknown")
+            change.assert_not_called()
+
+    def test_permission_decisions(self):
+        from runtime import activity
+
+        config = self.root / "config.json"
+        helper = self.root / "assistant"
+        helper.touch(mode=0o700)
+        with (
+            patch.object(policy, "HELPER", helper),
+            patch.object(policy.settings, "CONFIG", config),
+            patch.object(activity, "EVENTS", self.root / "events"),
+            patch.object(policy.sp, "run") as run,
+        ):
+            config.write_text('{"blockedApprovals":["dispatch"]}')
+            self.assertFalse(policy.confirm("sensitive", "dispatch"))
+            run.assert_not_called()
+            run.return_value = sp.CompletedProcess([], 0, stdout=b"allow\n")
+            self.assertTrue(policy.confirm("sensitive", "checks"))
+            run.return_value = sp.CompletedProcess([], 0, stdout=b"deny\n")
+            self.assertFalse(policy.confirm("sensitive", "checks"))
+            run.side_effect = sp.TimeoutExpired("approval", 45)
+            self.assertFalse(policy.confirm("sensitive", "checks"))
+            records = activity.EVENTS.read_text()
+            self.assertNotIn("sensitive", records)
+            self.assertIn("blocked", records)
+            self.assertIn("error", records)
+
+    def test_reload_idle_only(self):
+        from runtime import activity
+
+        agent = dict(orcaSessionId=uid(1), state="working")
+        with (
+            patch.object(activity, "agents", return_value=[agent]),
+            patch.object(activity, "usage", return_value={"provider": uid(2)}),
+            patch.object(activity, "running", return_value={uid(2): [2345]}),
+            patch.object(activity, "record"),
+            patch.object(activity.os, "kill") as kill,
+        ):
+            self.assertFalse(activity.reload_idle(uid(1), "2345"))
+            agent["state"] = "done"
+            self.assertFalse(activity.reload_idle(uid(1), "8888"))
+            self.assertFalse(activity.reload_idle(uid(3), "2345"))
+            kill.assert_not_called()
+            self.assertTrue(activity.reload_idle(uid(1), "2345"))
+            kill.assert_called_once_with(2345, activity.signal.SIGTERM)
+
+    def test_workspace_states(self):
+        from runtime.status import workspace
+
+        base = dict(
+            identifier="test",
+            alpha=dict(connected=True, path="/repo", files=3),
+            beta=dict(connected=True, files=3),
+            status="watching",
+        )
+        for expected, override in [
+            ("watching", {}),
+            ("busy", dict(status="scanning")),
+            ("offline", dict(beta=dict(connected=False))),
+            ("paused", dict(paused=True, beta={})),
+            ("conflict", dict(conflicts=["private detail"])),
+            ("error", dict(lastError="private detail")),
+            ("error", dict(beta=dict(transitionProblems=["private detail"]))),
+        ]:
+            row = workspace({**base, **override})
+            self.assertEqual(row["state"], expected)
+            self.assertNotIn("private detail", json.dumps(row))
+
+    def test_management_snapshot(self):
+        from runtime import status
+
+        command = [str(gateway.ROOT / "bin/crb"), "status", "--json"]
+        raw = sp.check_output(command, cwd=self.root, text=True)
+        data = json.loads(raw)
+        self.assertEqual(data["workspaces"], [])
+        self.assertFalse(data["host"])
+        self.assertEqual(len(data["plugins"]), len(gateway.PLUGINS))
+        self.assertNotIn("pluginDirs", raw)
+        self.assertNotIn("directory", raw)
+        self.assertTrue(all(not x["external"] for x in data["plugins"]))
+        with (
+            patch.object(status.settings, "HOST", "example"),
+            patch.object(status.settings, "require_remote"),
+            patch.object(
+                status.subprocess, "run", side_effect=sp.TimeoutExpired("sync", 6)
+            ),
+        ):
+            data = status.snapshot(gateway.ROOT, gateway.PLUGINS, gateway.ACTIVE)
+            self.assertIn("超时", data["warning"])
+            self.assertEqual(data["workspaces"], [])
+
     def test_stdio(self):
         proc = sp.Popen(
             [str(Path(__file__).resolve().parent / "claude-remote-bridge")],

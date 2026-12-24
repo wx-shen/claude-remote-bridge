@@ -53,18 +53,23 @@ def discover(directory=ROOT / "plugins", existing=None):
     return index
 
 
-PLUGINS = discover()
-for location in OPTIONS.get("pluginDirs", []):
-    directory = Path(location).expanduser()
-    if (
-        not directory.is_absolute()
-        or not directory.is_dir()
-        or directory.resolve() != directory
-        or directory.stat().st_uid != os.getuid()
-        or directory.stat().st_mode & 0o022
-    ):
-        raise ValueError("请检查受信任的插件目录")
-    PLUGINS = discover(directory, PLUGINS)
+def registry(locations):
+    plugins = discover()
+    for location in locations:
+        directory = Path(location).expanduser()
+        if (
+            not directory.is_absolute()
+            or not directory.is_dir()
+            or directory.resolve() != directory
+            or directory.stat().st_uid != os.getuid()
+            or directory.stat().st_mode & 0o022
+        ):
+            raise ValueError("请检查受信任的插件目录")
+        plugins = discover(directory, plugins)
+    return plugins
+
+
+PLUGINS = registry(OPTIONS.get("pluginDirs", []))
 DISABLED = set(
     filter(
         None, os.getenv("CRB_DISABLE", os.getenv("LOCAL_MCP_DISABLE", "")).split(",")
@@ -72,6 +77,7 @@ DISABLED = set(
 )
 if DISABLED - set(PLUGINS):
     raise ValueError("未知的禁用插件")
+DISABLED.update(OPTIONS.get("disabledPlugins", []))
 ACTIVE = {k: v for k, v in PLUGINS.items() if k not in DISABLED}
 PREFIXES = {v["server"]: v["prefix"] for v in ACTIVE.values() if v["kind"] == "mcp"}
 
@@ -159,28 +165,21 @@ if __name__ == "__main__":
                 "disabled" if name in DISABLED else "enabled",
             )
         sys.exit(0)
-    if sys.argv[1:] == ["doctor"]:
-        from runtime.policy import BIN
+    if sys.argv[1:] == ["status", "--json"]:
+        from runtime.status import snapshot
 
-        paths = [Path("/usr/bin/git")]
-        for spec in ACTIVE.values():
-            paths.extend(BIN / tool for tool in spec.get("nodeTools", []))
-        if OPTIONS.get("sshHost"):
-            paths.extend(
-                [
-                    Path.home() / ".local/share/claude-remote-bridge/tools/mutagen",
-                    ROOT / "plugins/mirror/transport/ssh",
-                    Path("/usr/bin/ssh"),
-                    BIN / "node",
-                    BIN / "pnpm",
-                ]
-            )
-        for path in paths:
-            print("OK" if os.access(path, os.X_OK) else "MISSING", path)
+        print(json.dumps(snapshot(ROOT, PLUGINS, ACTIVE), ensure_ascii=False))
+        sys.exit(0)
+    if sys.argv[1:] == ["doctor"]:
+        from runtime.status import dependencies
+
+        checks = dependencies(ROOT, ACTIVE)
+        for item in checks:
+            print("OK" if item["available"] else "MISSING", item["path"])
         for key, meta in ACTIVE.items():
             if meta["kind"] == "mcp":
                 load(key)
-        sys.exit(int(not all(os.access(path, os.X_OK) for path in paths)))
+        sys.exit(int(not all(item["available"] for item in checks)))
     cwd = Path.cwd().resolve()
     if cwd in (Path.home(), Path("/")) or not (cwd / ".git").exists():
         sys.exit("请将工作目录设为独立 Git 工作树根目录")

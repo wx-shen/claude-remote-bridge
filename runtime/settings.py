@@ -31,6 +31,10 @@ CLAUDE = OPTIONS.get("remoteClaude", "")
 
 
 def require_remote():
+    validate_remote(HOST, GUEST, CAGE_BIN, WORKDIR, CLAUDE)
+
+
+def validate_remote(HOST, GUEST, CAGE_BIN, WORKDIR, CLAUDE):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", HOST) or not re.fullmatch(
         r"[a-z_][a-z0-9_-]*", GUEST
     ):
