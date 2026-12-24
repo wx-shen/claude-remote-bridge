@@ -10,22 +10,17 @@ name="claude-remote-bridge-v${version}-macos-${arch}"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 stage="$work/$name"
-mkdir -p "$stage/target/release" "$work/home"
+mkdir -p "$stage" "$work/home"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 export RUSTFLAGS="--remap-path-prefix=$HOME=/builder --remap-path-prefix=$PWD=/source"
 export CRB_RELEASE_BUILD=1
 make test
 make app
-# Only runtime sources tracked in the public repository are eligible.
-git archive --format=tar HEAD -- Cargo.toml README.md bin gateway.py install.py runtime plugins | tar -xf - -C "$stage"
-cp target/release/claude-remote-bridge "$stage/target/release/"
 app='Claude Remote Bridge.app'
-mkdir -p "$stage/$app/Contents"/{MacOS,Resources,Helpers,_CodeSignature}
-for file in Info.plist MacOS/ClaudeRemoteBridge Helpers/BridgeApproval Resources/Bridge.icns _CodeSignature/CodeResources; do
-  cp "dist/$app/Contents/$file" "$stage/$app/Contents/$file"
-done
+ditto "dist/$app" "$stage/$app"
+cp README.md "$stage/"
 codesign --verify --deep --strict "$stage/$app"
-[[ $("$stage/bin/crb" --version) == "claude-remote-bridge $version" ]]
+[[ $("$stage/$app/Contents/Helpers/crb" --version) == "claude-remote-bridge $version" ]]
 /usr/bin/python3 - "$stage" <<'PY'
 import os,sys
 from pathlib import Path
@@ -55,7 +50,7 @@ mkdir "$work/verify"
 tar -xzf "dist/$file" -C "$work/verify"
 export HOME="$work/home"
 root="$work/verify/$name"
-/usr/bin/python3 -I "$root/install.py"
+"$root/$app/Contents/Helpers/crb" manage <<<'{"action":"repair","name":"crb"}' | /usr/bin/python3 -c 'import json,sys;assert json.load(sys.stdin)["ok"]'
 "$HOME/.local/bin/crb" status --json | /usr/bin/python3 -c 'import json,sys;s=json.load(sys.stdin);assert len(s["plugins"])==9 and not any(p["external"] for p in s["plugins"])'
 codesign --verify --strict --deep "$root/$app"
 (cd dist && shasum -a 256 "$file" > "$file.sha256" && shasum -a 256 -c "$file.sha256")

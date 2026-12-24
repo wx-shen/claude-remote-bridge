@@ -69,16 +69,22 @@ def registry(locations):
     return plugins
 
 
-PLUGINS = registry(OPTIONS.get("pluginDirs", []))
-DISABLED = set(
-    filter(
-        None, os.getenv("CRB_DISABLE", os.getenv("LOCAL_MCP_DISABLE", "")).split(",")
+def enabled_plugins(plugins, options):
+    disabled = set(
+        filter(
+            None,
+            os.getenv("CRB_DISABLE", os.getenv("LOCAL_MCP_DISABLE", "")).split(","),
+        )
     )
-)
-if DISABLED - set(PLUGINS):
-    raise ValueError("未知的禁用插件")
-DISABLED.update(OPTIONS.get("disabledPlugins", []))
-ACTIVE = {k: v for k, v in PLUGINS.items() if k not in DISABLED}
+    if disabled - set(plugins):
+        raise ValueError("未知的禁用插件")
+    disabled.update(options.get("disabledPlugins", []))
+    return {k: v for k, v in plugins.items() if k not in disabled}
+
+
+PLUGINS = registry(OPTIONS.get("pluginDirs", []))
+ACTIVE = enabled_plugins(PLUGINS, OPTIONS)
+DISABLED = set(PLUGINS) - set(ACTIVE)
 PREFIXES = {v["server"]: v["prefix"] for v in ACTIVE.values() if v["kind"] == "mcp"}
 
 

@@ -13,10 +13,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/claude-gcp"))
-from runtime import settings, activity
 import mirror
 import remote
 import skills
+
+from runtime import activity, settings
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -73,10 +74,7 @@ def save(options):
 def describe(options):
     return dict(
         blocked=options.get("blockedApprovals", []),
-        nativeApproval=(
-            Path.home()
-            / "Applications/Claude Remote Bridge.app/Contents/Helpers/BridgeApproval"
-        ).is_file(),
+        nativeApproval=settings.APPROVAL.is_file(),
         host={k: options.get(k, "") for k in FIELDS},
         directories=options.get("pluginDirs", []),
         prompt=options.get("extraPrompt", ""),
@@ -92,7 +90,11 @@ def describe(options):
             dict(
                 name=k,
                 installed=(BIN / k).is_symlink()
-                and (BIN / k).readlink() == ROOT / "bin" / k
+                and (
+                    (BIN / k).readlink() == settings.cli_target(k)
+                    or (BIN / k).resolve().parts[-3:]
+                    == ("target", "release", "claude-remote-bridge")
+                )
                 and (BIN / k).exists(),
             )
             for k in COMMANDS
@@ -225,7 +227,7 @@ def sync_action(action, sid):
 def repair(name):
     if name not in COMMANDS:
         raise Refused("未知命令。")
-    target = ROOT / "bin" / name
+    target = settings.cli_target(name)
     if not os.access(target, os.X_OK):
         raise Refused("请先运行 make build。")
     if name in ("claude-gcp", "claude"):

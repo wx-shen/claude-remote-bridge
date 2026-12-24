@@ -30,8 +30,11 @@ struct Reply<T: Decodable>: Decodable {
 }
 
 extension Reader {
-  static func manage<T: Decodable>(_ request: Request, as: T.Type) async throws -> T {
-    try await Task.detached(priority: .userInitiated) {
+  static func manage<T: Decodable & Sendable>(_ request: Request, as: T.Type) async throws -> T {
+    if ["events", "sessions"].contains(request.action) {
+      return try await StatusChannel.shared.read(request.action, as: T.self)
+    }
+    return try await Task.detached(priority: .userInitiated) {
       let input = Pipe()
       let output = Pipe()
       let process = Process()

@@ -486,6 +486,41 @@ class Tests(unittest.TestCase):
             self.assertIn("超时", data["warning"])
             self.assertEqual(data["workspaces"], [])
 
+    def test_monitor_reload_and_eof(self):
+        env = dict(os.environ, HOME=str(self.root), CRB_BUILTINS_ONLY="0")
+        env.pop("CRB_DISABLE", None)
+        cfg = self.root / ".config/claude-remote-bridge/config.json"
+        cfg.parent.mkdir(parents=True)
+        with sp.Popen(
+            [gateway.ROOT / "bin/crb", "monitor"],
+            env=env,
+            stdin=sp.PIPE,
+            stdout=sp.PIPE,
+            text=True,
+        ) as proc:
+
+            def ask(op):
+                print(op, file=proc.stdin, flush=True)
+                return json.loads(proc.stdout.readline())
+
+            def enabled():
+                return next(
+                    row["enabled"]
+                    for row in ask("status")["result"]["plugins"]
+                    if row["name"] == "git"
+                )
+
+            self.assertTrue(enabled())
+            self.assertFalse(ask("manage")["ok"])
+            cfg.write_text('{"disabledPlugins":["git"]}')
+            self.assertFalse(enabled())
+            cfg.write_text("{")
+            self.assertFalse(ask("status")["ok"])
+            cfg.write_text("{}")
+            self.assertTrue(enabled())
+            proc.stdin.close()
+            self.assertEqual(proc.wait(timeout=4), 0)
+
     def test_stdio(self):
         proc = sp.Popen(
             [str(Path(__file__).resolve().parent / "claude-remote-bridge")],

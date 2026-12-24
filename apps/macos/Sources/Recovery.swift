@@ -53,6 +53,7 @@ struct GeneralSettings: View {
   @EnvironmentObject var monitor: Monitor
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
+      UpdatePanel()
       Text("启动和提醒").font(.title3.bold())
       VStack(alignment: .leading, spacing: 12) {
         Toggle(

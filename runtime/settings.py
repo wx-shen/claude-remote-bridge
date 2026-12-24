@@ -44,3 +44,35 @@ def validate_remote(HOST, GUEST, CAGE_BIN, WORKDIR, CLAUDE):
     for path in (CAGE_BIN, WORKDIR, CLAUDE):
         if not re.fullmatch(r"/[\w./-]+", path) or ".." in Path(path).parts:
             raise ValueError("请配置完整的 cageBin、cageWorkdir 和 remoteClaude 路径")
+
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPERS = (
+    ROOT.parents[1] / "Helpers"
+    if ROOT.parts[-3:] == ("Contents", "Resources", "core")
+    else None
+)
+APPROVAL = (
+    HELPERS / "BridgeApproval"
+    if HELPERS
+    else Path.home()
+    / "Applications/Claude Remote Bridge.app/Contents/Helpers/BridgeApproval"
+)
+
+
+def cli_target(name):
+    return HELPERS / "crb" if HELPERS else ROOT / "bin" / name
+
+
+def known_bridge_files():
+    bridges = {ROOT / "plugins/claude-gcp/bridge"}
+    for name in ("crb", "claude", "claude-gcp", "claude-remote-bridge"):
+        link = Path.home() / ".local/bin" / name
+        if not link.is_symlink():
+            continue
+        target = link.resolve()
+        if target.parts[-3:] == ("target", "release", "claude-remote-bridge"):
+            bridges.add(target.parents[2] / "plugins/claude-gcp/bridge")
+        elif target.parts[-3:] == ("Contents", "Helpers", "crb"):
+            bridges.add(target.parents[1] / "Resources/core/plugins/claude-gcp/bridge")
+    return bridges

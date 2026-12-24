@@ -60,29 +60,12 @@ struct Snapshot: Decodable {
 enum Reader {
   static let home = FileManager.default.homeDirectoryForCurrentUser
   static var cli: URL {
-    let short = home.appendingPathComponent(".local/bin/crb")
-    return FileManager.default.isExecutableFile(atPath: short.path)
-      ? short : home.appendingPathComponent(".local/bin/claude-remote-bridge")
+    if Bundle.main.bundleURL.pathExtension == "app" {
+      return Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/crb")
+    }
+    return home.appendingPathComponent(".local/bin/crb")
   }
   static let config = home.appendingPathComponent(".config/claude-remote-bridge/config.json")
-  static func read() throws -> Snapshot {
-    let process = Process()
-    let pipe = Pipe()
-    process.executableURL = cli
-    process.arguments = ["status", "--json"]
-    process.currentDirectoryURL = home
-    process.standardInput = FileHandle.nullDevice
-    process.standardOutput = pipe
-    process.standardError = FileHandle.nullDevice
-    try process.run()
-    DispatchQueue.global().asyncAfter(deadline: .now() + 12) {
-      if process.isRunning { process.terminate() }
-    }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
-    return try JSONDecoder().decode(Snapshot.self, from: data)
-  }
 }
 
 @MainActor final class Monitor: ObservableObject {
@@ -114,13 +97,13 @@ enum Reader {
         updated = Date()
       }
       do {
-        data = try await Task.detached(priority: .utility) { try Reader.read() }.value
+        data = try await StatusChannel.shared.read("status", as: Snapshot.self)
         message = nil
       } catch {
         data = nil
         message =
           FileManager.default.isExecutableFile(atPath: Reader.cli.path)
-          ? "读取失败，请在终端执行 crb status --json 检查配置与版本。" : "未找到 ~/.local/bin/crb。请在项目目录执行 make install。"
+          ? "读取失败，请检查本机 Python 3、Git 和插件配置。" : "未找到应用运行时，请重新安装。"
       }
     }
   }

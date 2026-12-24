@@ -11,11 +11,13 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+from runtime import settings
+
 CACHE = Path.home() / ".cache/claude-gcp-bridge"
 EVENTS = CACHE / "events.jsonl"
 ORCA = Path("/Applications/Orca.app/Contents/Resources/bin/orca")
 DATABASE = Path.home() / "Library/Application Support/orca/agent-session-domain.db"
-BRIDGE = Path(__file__).resolve().parents[1] / "plugins/claude-gcp/bridge"
+
 UUID = r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}"
 SAFE = r"[a-zA-Z0-9_.:/-]{1,90}"
 
@@ -123,6 +125,7 @@ def usage(sid):
 
 def running():
     procs = {}
+    bridges = settings.known_bridge_files()
     listing = subprocess.check_output(
         ["/bin/ps", "-axo", "pid=,comm="], text=True, timeout=3
     )
@@ -138,7 +141,13 @@ def running():
                 timeout=2,
             )
             args = shlex.split(cmd)
-            if len(args) < 4 or args[1] != "-I" or Path(args[2]).resolve() != BRIDGE:
+            if args[1:3] == ["-I", "-B"]:
+                args.pop(2)
+            if (
+                len(args) < 4
+                or args[1] != "-I"
+                or Path(args[2]).resolve() not in bridges
+            ):
                 continue
             match = re.search(
                 r" --(?:resume|session-id)[= ](" + UUID + r")(?:\s|$)", cmd

@@ -1,10 +1,10 @@
 import json
 import os
-from pathlib import Path
 import re
-from runtime import activity
 import subprocess as sp
-from runtime import settings
+from pathlib import Path
+
+from runtime import activity, settings
 
 BIN = settings.NODE_BIN
 
@@ -15,10 +15,7 @@ SENSITIVE = re.compile(
 )
 
 
-HELPER = (
-    Path.home()
-    / "Applications/Claude Remote Bridge.app/Contents/Helpers/BridgeApproval"
-)
+HELPER = settings.APPROVAL
 
 
 def confirm(note, category="other"):

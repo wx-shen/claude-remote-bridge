@@ -1,3 +1,4 @@
+mod monitor;
 use serde_json::{json, Value};
 use std::env;
 use std::io::{self, BufRead, BufReader, Write};
@@ -7,7 +8,7 @@ use std::process::{Command, Stdio};
 
 fn python(path: &Path) -> Command {
     let mut cmd = Command::new("/usr/bin/python3");
-    cmd.arg("-I").arg(path);
+    cmd.arg("-I").arg("-B").arg(path);
     cmd
 }
 
@@ -99,8 +100,14 @@ fn serve(root: &Path) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     let exe = env::current_exe()?.canonicalize()?;
-    let root = exe
-        .ancestors()
+    let bundled = exe
+        .parent()
+        .and_then(Path::parent)
+        .map(|p| p.join("Resources/core"));
+    let root = bundled
+        .as_deref()
+        .into_iter()
+        .chain(exe.ancestors())
         .find(|p| p.join("gateway.py").is_file() && p.join("Cargo.toml").is_file())
         .ok_or_else(|| io::Error::other("未找到安装目录"))?;
     let mut args = env::args_os();
@@ -128,6 +135,7 @@ fn main() -> io::Result<()> {
         Some("status") if rest.len() == 2 && rest[1] == "--json" => {
             Err(python(&root.join("gateway.py")).args(rest).exec())
         }
+        Some("monitor") if rest.len() == 1 => monitor::run(root),
         Some("manage") if rest.len() == 1 => Err(python(&root.join("runtime/manage.py")).exec()),
         Some("plugins" | "doctor") => Err(python(&root.join("gateway.py")).args(rest).exec()),
         Some("--version") => {

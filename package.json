@@ -1,7 +1,7 @@
 {
   "name": "claude-remote-bridge",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "scripts": {
     "build": "cargo build --release --locked",
     "start": "./bin/claude-remote-bridge",
